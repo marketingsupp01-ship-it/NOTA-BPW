@@ -96,7 +96,7 @@ export function EditorPanel({
   const [codeInputText, setCodeInputText] = useState<string>(
     data.priceCode === 'AUTO' ? 'AUTO' : data.priceCode,
   );
-  const recipientDetailsRef = useRef<HTMLTextAreaElement>(null);
+  const recipientDetailsRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const qtyInputRef = useRef<HTMLInputElement>(null);
   const blurTimeoutRef = useRef<number | null>(null);
@@ -357,6 +357,7 @@ export function EditorPanel({
               <input
                 id="doc-district"
                 type="text"
+                enterKeyHint="next"
                 value={data.district ?? ''}
                 onChange={(e) => {
                   const target = e.target;
@@ -370,7 +371,7 @@ export function EditorPanel({
                   });
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  if ((e.key === 'Enter' || e.keyCode === 13) && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     recipientDetailsRef.current?.focus();
                   }
@@ -388,10 +389,11 @@ export function EditorPanel({
               </label>
               <span className="text-[11px] font-medium text-red-600">Wajib diisi</span>
             </div>
-            <textarea
+            <input
               ref={recipientDetailsRef}
               id="doc-recipient-details"
-              rows={2}
+              type="text"
+              enterKeyHint="next"
               required
               aria-required="true"
               aria-invalid={Boolean(recipientNameError)}
@@ -400,7 +402,8 @@ export function EditorPanel({
                 const target = e.target;
                 const start = target.selectionStart;
                 const end = target.selectionEnd;
-                onChange({ ...data, recipientDetails: target.value.toUpperCase() });
+                const sanitized = target.value.replace(/[\r\n]+/g, ' ').toUpperCase();
+                onChange({ ...data, recipientDetails: sanitized });
                 window.requestAnimationFrame(() => {
                   if (document.activeElement === target && start !== null && end !== null) {
                     target.setSelectionRange(start, end);
@@ -413,14 +416,14 @@ export function EditorPanel({
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if ((e.key === 'Enter' || e.keyCode === 13) && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   nameInputRef.current?.focus();
                   nameInputRef.current?.scrollIntoView({ block: 'nearest' });
                 }
               }}
               placeholder="Contoh: TB. SUMBER MAKMUR"
-              className={`w-full rounded-md border px-2.5 py-1.5 text-sm uppercase text-slate-900 focus:outline-none focus:ring-1 resize-y ${
+              className={`w-full rounded-md border px-2.5 py-1.5 text-sm uppercase text-slate-900 focus:outline-none focus:ring-1 ${
                 recipientNameError
                   ? 'border-red-500 bg-red-50/40 focus:border-red-600 focus:ring-red-500'
                   : 'border-slate-300 focus:border-slate-900 focus:ring-slate-900'
@@ -602,7 +605,7 @@ export function EditorPanel({
               <span className="text-xs font-semibold text-slate-800">
                 {editingItemId ? 'Edit Barang Terpilih' : 'Input Barang (1 Baris)'}
               </span>
-              {editingItemId ? (
+              {editingItemId && (
                 <button
                   type="button"
                   onClick={handleCancelEditDraft}
@@ -611,10 +614,6 @@ export function EditorPanel({
                   <X className="w-3 h-3" aria-hidden="true" />
                   Batal Edit
                 </button>
-              ) : (
-                <span className="text-[11px] text-slate-500">
-                  Tekan Enter untuk masuk ke nota
-                </span>
               )}
             </div>
 
