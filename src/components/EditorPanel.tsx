@@ -412,6 +412,13 @@ export function EditorPanel({
                   onRecipientNameBlurEmpty?.();
                 }
               }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  nameInputRef.current?.focus();
+                  nameInputRef.current?.scrollIntoView({ block: 'nearest' });
+                }
+              }}
               placeholder="Contoh: TB. SUMBER MAKMUR"
               className={`w-full rounded-md border px-2.5 py-1.5 text-sm uppercase text-slate-900 focus:outline-none focus:ring-1 resize-y ${
                 recipientNameError
