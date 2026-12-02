@@ -70,6 +70,8 @@ service cloud.firestore {
           'recipientHeading',
           'recipientDetails',
           'priceCode',
+          'isPpnMode',
+          'ppnPriceCode',
           'items',
           'subtotalLabel',
           'totalLabel',
@@ -89,6 +91,8 @@ service cloud.firestore {
         && d.recipientHeading is string && d.recipientHeading.size() <= 120
         && d.recipientDetails is string && d.recipientDetails.size() <= 500
         && d.priceCode is string && d.priceCode.size() <= 10 && d.priceCode in ['', 'AUTO', '5', '10', '20', '40', 'TB']
+        && (!('isPpnMode' in d) || d.isPpnMode is bool)
+        && (!('ppnPriceCode' in d) || (d.ppnPriceCode is string && d.ppnPriceCode.size() <= 10 && d.ppnPriceCode in ['', 'AUTO', '5', '10', '20', '40', 'TB']))
         && d.items is list && d.items.size() >= 1 && d.items.size() <= 200 && d.items[0] is map
         && d.subtotalLabel is string && d.subtotalLabel.size() <= 120
         && d.totalLabel is string && d.totalLabel.size() <= 120

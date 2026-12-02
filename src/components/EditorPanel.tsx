@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowDown, ArrowUp, Check, CornerDownLeft, Database, Pencil, Trash2, X } from 'lucide-react';
 import type {
-  AllowedUnit,
   AttentionLine,
   CatalogProduct,
   InvoiceData,
@@ -10,19 +9,22 @@ import type {
   TierPriceMap,
 } from '../types/invoice';
 import {
-  ALLOWED_UNITS,
+  COMMON_DATABASE_UNITS,
   CREATOR_COLOR_PRESETS,
   DEFAULT_CREATOR_COLOR,
   PRICE_TIER_CODES,
   findCatalogMatch,
   formatRupiahNumber,
   formatTodayPlaceDate,
+  getCatalogProductsForMode,
   getSearchTokens,
   isInvoiceItemEmpty,
+  normalizeDatabaseUnit,
   normalizePriceCode,
   parseNumericInput,
   resolveInvoiceSummary,
   resolveItemPricing,
+  resolveItemUnit,
   searchCatalogProducts,
   syncDateTextToToday,
 } from '../utils/invoiceLogic';
@@ -46,10 +48,12 @@ function renderHighlightedProductName(name: string, query: string) {
 
 interface DraftItemState {
   name: string;
-  unit: AllowedUnit | '';
+  unit: string;
   qty: string;
   price: string;
   tierPrices?: TierPriceMap;
+  isManualPrice: boolean;
+  isManualUnit: boolean;
 }
 
 const EMPTY_DRAFT: DraftItemState = {
@@ -58,6 +62,8 @@ const EMPTY_DRAFT: DraftItemState = {
   qty: '',
   price: '',
   tierPrices: undefined,
+  isManualPrice: false,
+  isManualUnit: false,
 };
 
 interface EditorPanelProps {
@@ -96,6 +102,9 @@ export function EditorPanel({
   const [codeInputText, setCodeInputText] = useState<string>(
     data.priceCode === 'AUTO' ? 'AUTO' : data.priceCode,
   );
+  const [ppnCodeInputText, setPpnCodeInputText] = useState<string>(
+    (data.ppnPriceCode ?? 'AUTO') === 'AUTO' ? 'AUTO' : (data.ppnPriceCode ?? 'AUTO'),
+  );
   const recipientDetailsRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const qtyInputRef = useRef<HTMLInputElement>(null);
@@ -119,6 +128,9 @@ export function EditorPanel({
 
   useEffect(() => () => clearBlurTimeout(), []);
 
+  const isPpnMode = Boolean(data.isPpnMode);
+  const activePpnCode: PriceTierCode = data.ppnPriceCode === undefined ? 'AUTO' : data.ppnPriceCode;
+  const modeCatalog = getCatalogProductsForMode(catalog, isPpnMode);
   const summary = resolveInvoiceSummary(data, catalog);
   const activeCreatorColor = data.creatorColor || DEFAULT_CREATOR_COLOR;
 
@@ -129,10 +141,43 @@ export function EditorPanel({
         ? 'AUTO'
         : data.priceCode;
 
+  const effectivePpnCodeDisplay =
+    normalizePriceCode(ppnCodeInputText) === activePpnCode
+      ? ppnCodeInputText
+      : activePpnCode === 'AUTO'
+        ? 'AUTO'
+        : activePpnCode;
+
   const handleUseTodayDate = () => {
     onChange({
       ...data,
       dateText: syncDateTextToToday(data.dateText),
+    });
+  };
+
+  const handleTogglePpnMode = () => {
+    clearBlurTimeout();
+    const nextIsPpnMode = !isPpnMode;
+    const nextModeCatalog = getCatalogProductsForMode(catalog, nextIsPpnMode);
+    setDraft(EMPTY_DRAFT);
+    setEditingItemId(null);
+    setIsDropdownOpen(false);
+    setHighlightedIndex(-1);
+    onChange({
+      ...data,
+      isPpnMode: nextIsPpnMode,
+      ppnPriceCode: data.ppnPriceCode === undefined ? 'AUTO' : data.ppnPriceCode,
+      items: data.items.map((item) => {
+        if (item.isManualPrice) return item;
+        const match = findCatalogMatch(item.name, nextModeCatalog);
+        if (!match) return item;
+        return {
+          ...item,
+          unit: match.unit,
+          price: match.defaultPrice ?? item.price,
+          tierPrices: match.tierPrices,
+        };
+      }),
     });
   };
 
@@ -154,19 +199,42 @@ export function EditorPanel({
     onChange({ ...data, priceCode: code });
   };
 
+  const handlePpnPriceCodeTextChange = (raw: string) => {
+    setPpnCodeInputText(raw);
+    const trimmed = raw.trim().toUpperCase();
+    if (trimmed === '' || trimmed === 'NORMAL' || trimmed === 'KATALOG') {
+      onChange({ ...data, isPpnMode: true, ppnPriceCode: '' });
+      return;
+    }
+    const normalized = normalizePriceCode(raw);
+    if (normalized !== '') {
+      onChange({ ...data, isPpnMode: true, ppnPriceCode: normalized });
+    }
+  };
+
+  const handleSelectPpnPriceCode = (code: PriceTierCode) => {
+    setPpnCodeInputText(code === 'AUTO' ? 'AUTO' : code);
+    onChange({ ...data, isPpnMode: true, ppnPriceCode: code });
+  };
+
   const handleDraftNameChange = (value: string) => {
     clearBlurTimeout();
-    const exactMatch = findCatalogMatch(value, catalog);
+    const exactMatch = findCatalogMatch(value, modeCatalog);
     if (exactMatch) {
       setDraft((prev) => ({
         ...prev,
         name: value,
-        unit: exactMatch.unit,
-        price: exactMatch.defaultPrice ?? prev.price,
-        tierPrices: exactMatch.tierPrices,
+        unit: prev.isManualUnit ? prev.unit : exactMatch.unit,
+        price: prev.isManualPrice ? prev.price : (exactMatch.defaultPrice ?? prev.price),
+        tierPrices: prev.isManualPrice ? undefined : exactMatch.tierPrices,
       }));
     } else {
-      setDraft((prev) => ({ ...prev, name: value }));
+      setDraft((prev) => ({
+        ...prev,
+        name: value,
+        unit: !value.trim() ? '' : prev.isManualUnit ? prev.unit : '',
+        isManualUnit: value.trim() ? prev.isManualUnit : false,
+      }));
     }
     setIsDropdownOpen(true);
     setHighlightedIndex(-1);
@@ -180,6 +248,8 @@ export function EditorPanel({
       unit: product.unit,
       price: product.defaultPrice ?? '',
       tierPrices: product.tierPrices,
+      isManualPrice: false,
+      isManualUnit: false,
     }));
     setIsDropdownOpen(false);
     setHighlightedIndex(-1);
@@ -196,13 +266,14 @@ export function EditorPanel({
       draft.name.trim() !== '' || draft.qty.trim() !== '' || draft.price.trim() !== '';
     if (!hasContent) return;
 
-    const match = findCatalogMatch(draft.name, catalog);
+    const match = findCatalogMatch(draft.name, modeCatalog);
     const payload: Omit<InvoiceItem, 'id'> = {
       name: draft.name.trim(),
-      unit: draft.unit || match?.unit || '',
+      unit: (draft.isManualUnit ? draft.unit : '') || match?.unit || draft.unit || '',
       qty: draft.qty.trim(),
-      price: draft.price.trim() || match?.defaultPrice || '',
-      tierPrices: draft.tierPrices ?? match?.tierPrices,
+      price: draft.isManualPrice ? draft.price.trim() : draft.price.trim() || match?.defaultPrice || '',
+      tierPrices: draft.isManualPrice ? undefined : (draft.tierPrices ?? match?.tierPrices),
+      isManualPrice: draft.isManualPrice,
     };
 
     onCommitItem(payload, editingItemId);
@@ -223,13 +294,21 @@ export function EditorPanel({
   };
 
   const handleLoadItemIntoDraft = (item: InvoiceItem) => {
+    const match = findCatalogMatch(item.name, modeCatalog);
+    const resolvedUnit = item.unit || match?.unit || '';
     setEditingItemId(item.id);
     setDraft({
       name: item.name,
-      unit: item.unit,
+      unit: resolvedUnit,
       qty: item.qty,
-      price: item.price,
-      tierPrices: item.tierPrices,
+      price: item.price || match?.defaultPrice || '',
+      tierPrices: item.isManualPrice ? undefined : (item.tierPrices ?? match?.tierPrices),
+      isManualPrice: Boolean(item.isManualPrice),
+      isManualUnit: Boolean(
+        item.unit &&
+          match?.unit &&
+          normalizeDatabaseUnit(item.unit) !== normalizeDatabaseUnit(match.unit),
+      ),
     });
     setIsDropdownOpen(false);
     window.requestAnimationFrame(() => {
@@ -247,14 +326,20 @@ export function EditorPanel({
   };
 
   const populatedItems = data.items.filter((item) => !isInvoiceItemEmpty(item));
+  const unitOptions = Array.from(
+    new Set([
+      ...COMMON_DATABASE_UNITS,
+      ...catalog.map((p) => normalizeDatabaseUnit(p.unit)).filter(Boolean),
+      ...(draft.unit ? [normalizeDatabaseUnit(draft.unit) || draft.unit] : []),
+    ]),
+  );
   const matchingProducts =
-    catalog.length > 0
-      ? searchCatalogProducts(catalog, draft.name, { includeUnit: true, limit: 25 })
+    modeCatalog.length > 0
+      ? searchCatalogProducts(modeCatalog, draft.name, { includeUnit: true, limit: 25 })
       : [];
   const showSuggestions = isDropdownOpen && matchingProducts.length > 0;
-  const draftCatalogMatch = findCatalogMatch(draft.name, catalog);
-  const displayedDraftPrice =
-    draft.price !== '' ? draft.price : (draftCatalogMatch?.defaultPrice ?? '');
+  const draftCatalogMatch = findCatalogMatch(draft.name, modeCatalog);
+  const displayedDraftPrice = draft.price;
   const draftResolved = resolveItemPricing(
     {
       id: 'draft-preview',
@@ -262,10 +347,11 @@ export function EditorPanel({
       unit: draft.unit,
       qty: draft.qty,
       price: displayedDraftPrice,
-      tierPrices: draft.tierPrices ?? draftCatalogMatch?.tierPrices,
+      tierPrices: draft.isManualPrice ? undefined : (draft.tierPrices ?? draftCatalogMatch?.tierPrices),
+      isManualPrice: draft.isManualPrice,
     },
     summary.effectiveCode,
-    catalog,
+    modeCatalog,
   );
 
   return (
@@ -531,65 +617,186 @@ export function EditorPanel({
             </button>
           </div>
 
-          {/* Kode Harga / Diskon Input Column */}
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
+          {/* Harga Khusus PPN Card (directly above Kode Harga) */}
+          <div
+            data-testid="ppn-pricing-card"
+            className={`rounded-lg border p-3 space-y-2 transition-colors ${
+              isPpnMode
+                ? 'border-sky-300 bg-sky-50/70'
+                : 'border-slate-200 bg-slate-50'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="price-code-input" className="text-xs font-semibold text-slate-800">
-                Kode Harga (Auto / 5 / 10 / 20 / 40 / TB)
-              </label>
-              <input
-                id="price-code-input"
-                type="text"
-                value={effectiveCodeDisplay}
-                onChange={(e) => handlePriceCodeTextChange(e.target.value)}
-                placeholder="AUTO / 5 / 10 / 20 / 40 / TB"
-                className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-mono-tabular font-semibold text-slate-900 uppercase focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
-              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900">
+                  Harga Khusus PPN
+                </p>
+                <p className="text-[11px] leading-snug text-slate-600">
+                  {isPpnMode
+                    ? `Aktif: menampilkan khusus barang PPN (${modeCatalog.length} item).`
+                    : 'Nonaktif: hanya barang & harga normal non-PPN yang tampil.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="ppn-toggle-btn"
+                aria-pressed={isPpnMode}
+                aria-label="PPN"
+                onClick={handleTogglePpnMode}
+                className={`px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isPpnMode
+                    ? 'bg-sky-700 text-white border-sky-700 hover:bg-sky-800'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                PPN {isPpnMode ? 'Aktif' : ''}
+              </button>
             </div>
 
-            <div role="group" aria-label="Pilihan cepat kode harga" className="grid grid-cols-7 gap-1">
-              {PRICE_TIER_CODES.map((code) => {
-                const label =
-                  code === 'AUTO'
-                    ? 'Auto'
-                    : code === ''
-                      ? 'Normal'
-                      : code === 'TB'
-                        ? 'TB'
-                        : `${code}jt`;
-                const isActive = data.priceCode === code;
-                return (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => handleSelectPriceCode(code)}
-                    className={`py-1.5 px-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                      isActive
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+            {isPpnMode && (
+              <div className="pt-2 border-t border-sky-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="ppn-price-code-input" className="text-xs font-semibold text-slate-800">
+                    Kode Harga PPN (Auto / 5 / 10 / 20 / 40 / TB)
+                  </label>
+                  <input
+                    id="ppn-price-code-input"
+                    type="text"
+                    value={effectivePpnCodeDisplay}
+                    onChange={(e) => handlePpnPriceCodeTextChange(e.target.value)}
+                    placeholder="AUTO / 5 / 10 / 20 / 40 / TB"
+                    className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-mono-tabular font-semibold text-slate-900 uppercase focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
 
-            <p className="text-[11px] leading-snug text-slate-600">
-              {data.priceCode === 'TB'
-                ? 'Mode TB aktif: harga berubah langsung ke tier 40jt, baris HARGA NORMAL disembunyikan, hanya tampil TOTAL.'
-                : data.priceCode === 'AUTO'
-                  ? summary.effectiveCode
-                    ? summary.showNormalRow
-                      ? `Mode Otomatis: total normal Rp ${formatRupiahNumber(summary.normalTotal)} menyentuh tier ${summary.effectiveCode}jt. Harga item & TOTAL memakai potongan ${summary.effectiveCode}jt, dengan HARGA NORMAL di atas TOTAL.`
-                      : `Mode Otomatis: total Rp ${formatRupiahNumber(summary.grandTotal)} menyentuh batas ${summary.effectiveCode}jt (belum ada selisih harga diskon, sehingga baris HARGA NORMAL disembunyikan).`
-                    : 'Mode Otomatis: tidak ada diskon (total < 5jt), hanya tampil TOTAL. Otomatis masuk diskon 5jt, 10jt, 20jt, 40jt saat total menyentuh batasnya.'
-                  : data.priceCode
-                    ? summary.showNormalRow
-                      ? `Kode ${data.priceCode}jt aktif: harga item & TOTAL memakai potongan sheet ${data.priceCode}jt, dengan HARGA NORMAL di atas TOTAL.`
-                      : `Kode ${data.priceCode}jt aktif: belum ada selisih harga diskon pada barang di nota, sehingga baris HARGA NORMAL disembunyikan.`
-                    : 'Mode Normal: tidak ada diskon, baris HARGA NORMAL disembunyikan dan hanya tampil TOTAL.'}
-            </p>
+                <div
+                  role="group"
+                  aria-label="Pilihan cepat kode harga PPN"
+                  className="grid grid-cols-7 gap-1"
+                >
+                  {PRICE_TIER_CODES.map((code) => {
+                    const label =
+                      code === 'AUTO'
+                        ? 'Auto'
+                        : code === ''
+                          ? 'Normal'
+                          : code === 'TB'
+                            ? 'TB'
+                            : `${code}jt`;
+                    const isActive = activePpnCode === code;
+                    return (
+                      <button
+                        key={`ppn-${label}`}
+                        type="button"
+                        onClick={() => handleSelectPpnPriceCode(code)}
+                        className={`py-1.5 px-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? 'bg-sky-700 text-white border-sky-700'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-sky-100/70'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] leading-snug text-slate-600">
+                  {activePpnCode === 'TB'
+                    ? 'Mode PPN TB aktif: harga PPN memakai tier 40jt, baris HARGA NORMAL disembunyikan, hanya tampil TOTAL.'
+                    : activePpnCode === 'AUTO'
+                      ? summary.effectiveCode
+                        ? summary.showNormalRow
+                          ? `Mode PPN Otomatis: total normal Rp ${formatRupiahNumber(summary.normalTotal)} menyentuh tier ${summary.effectiveCode}jt. Harga item & TOTAL memakai potongan PPN ${summary.effectiveCode}jt.`
+                          : `Mode PPN Otomatis: total Rp ${formatRupiahNumber(summary.grandTotal)} menyentuh batas ${summary.effectiveCode}jt (belum ada selisih diskon PPN, baris HARGA NORMAL disembunyikan).`
+                        : 'Mode PPN Otomatis: tidak ada diskon (total < 5jt), otomatis masuk diskon PPN 5jt, 10jt, 20jt, 40jt saat total menyentuh batasnya.'
+                      : activePpnCode
+                        ? summary.showNormalRow
+                          ? `Kode PPN ${activePpnCode}jt aktif: harga item & TOTAL memakai potongan PPN ${activePpnCode}jt.`
+                          : `Kode PPN ${activePpnCode}jt aktif: belum ada selisih diskon PPN pada barang di nota.`
+                        : 'Mode PPN Normal: memakai harga normal PPN tanpa potongan tier.'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* Kode Harga / Diskon Input Column */}
+          <div
+            data-testid="regular-pricing-card"
+            className={`rounded-lg border p-3 space-y-2 ${
+              isPpnMode
+                ? 'border-slate-200 bg-slate-50/50 opacity-65'
+                : 'border-slate-200 bg-slate-50'
+            }`}
+          >
+            {isPpnMode ? (
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                <span className="font-semibold text-slate-600">
+                  Kode Harga (Non-PPN)
+                </span>
+                <span>Nonaktif saat mode PPN aktif</span>
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="price-code-input" className="text-xs font-semibold text-slate-800">
+                    Kode Harga (Auto / 5 / 10 / 20 / 40 / TB)
+                  </label>
+                  <input
+                    id="price-code-input"
+                    type="text"
+                    value={effectiveCodeDisplay}
+                    onChange={(e) => handlePriceCodeTextChange(e.target.value)}
+                    placeholder="AUTO / 5 / 10 / 20 / 40 / TB"
+                    className="w-28 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-mono-tabular font-semibold text-slate-900 uppercase focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div role="group" aria-label="Pilihan cepat kode harga" className="grid grid-cols-7 gap-1">
+                  {PRICE_TIER_CODES.map((code) => {
+                    const label =
+                      code === 'AUTO'
+                        ? 'Auto'
+                        : code === ''
+                          ? 'Normal'
+                          : code === 'TB'
+                            ? 'TB'
+                            : `${code}jt`;
+                    const isActive = data.priceCode === code;
+                    return (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => handleSelectPriceCode(code)}
+                        className={`py-1.5 px-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                          isActive
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] leading-snug text-slate-600">
+                  {data.priceCode === 'TB'
+                    ? 'Mode TB aktif: harga berubah langsung ke tier 40jt, baris HARGA NORMAL disembunyikan, hanya tampil TOTAL.'
+                    : data.priceCode === 'AUTO'
+                      ? summary.effectiveCode
+                        ? summary.showNormalRow
+                          ? `Mode Otomatis: total normal Rp ${formatRupiahNumber(summary.normalTotal)} menyentuh tier ${summary.effectiveCode}jt. Harga item & TOTAL memakai potongan ${summary.effectiveCode}jt, dengan HARGA NORMAL di atas TOTAL.`
+                          : `Mode Otomatis: total Rp ${formatRupiahNumber(summary.grandTotal)} menyentuh batas ${summary.effectiveCode}jt (belum ada selisih harga diskon, sehingga baris HARGA NORMAL disembunyikan).`
+                        : 'Mode Otomatis: tidak ada diskon (total < 5jt), hanya tampil TOTAL. Otomatis masuk diskon 5jt, 10jt, 20jt, 40jt saat total menyentuh batasnya.'
+                      : data.priceCode
+                        ? summary.showNormalRow
+                          ? `Kode ${data.priceCode}jt aktif: harga item & TOTAL memakai potongan sheet ${data.priceCode}jt, dengan HARGA NORMAL di atas TOTAL.`
+                          : `Kode ${data.priceCode}jt aktif: belum ada selisih harga diskon pada barang di nota, sehingga baris HARGA NORMAL disembunyikan.`
+                        : 'Mode Normal: tidak ada diskon, baris HARGA NORMAL disembunyikan dan hanya tampil TOTAL.'}
+                </p>
+              </>
+            )}
           </div>
 
           {/* Single 1-Row Input Form (never grows downward) */}
@@ -677,9 +884,13 @@ export function EditorPanel({
                   }
                 }}
                 placeholder={
-                  catalog.length > 0
-                    ? 'Ketik kata kunci barang (cth: besi 10)...'
-                    : 'Nama barang atau deskripsi'
+                  modeCatalog.length > 0
+                    ? isPpnMode
+                      ? 'Ketik kata kunci barang PPN...'
+                      : 'Ketik kata kunci barang (cth: besi 10)...'
+                    : isPpnMode && catalog.length > 0
+                      ? 'Belum ada barang PPN di database...'
+                      : 'Nama barang atau deskripsi'
                 }
                 className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
               />
@@ -707,6 +918,11 @@ export function EditorPanel({
                       <span className="text-xs font-medium text-slate-900 truncate">
                         {renderHighlightedProductName(product.name, draft.name)}
                       </span>
+                      {product.unit && (
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                          {product.unit}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -725,13 +941,17 @@ export function EditorPanel({
                   id="entry-item-unit"
                   value={draft.unit}
                   onChange={(e) =>
-                    setDraft((prev) => ({ ...prev, unit: e.target.value as AllowedUnit | '' }))
+                    setDraft((prev) => ({
+                      ...prev,
+                      unit: e.target.value,
+                      isManualUnit: e.target.value !== '',
+                    }))
                   }
                   onKeyDown={handleEntryFieldKeyDown}
                   className="w-full rounded-md border border-slate-300 bg-white px-1.5 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
                 >
                   <option value="">- Pilih -</option>
-                  {ALLOWED_UNITS.map((unit) => (
+                  {unitOptions.map((unit) => (
                     <option key={unit} value={unit}>
                       {unit}
                     </option>
@@ -758,18 +978,44 @@ export function EditorPanel({
                 />
               </div>
               <div className="col-span-4">
-                <label
-                  htmlFor="entry-item-price"
-                  className="block text-xs font-medium text-slate-600 mb-1"
-                >
-                  Harga Katalog (Rp)
-                </label>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label
+                    htmlFor="entry-item-price"
+                    className="block text-xs font-medium text-slate-600 truncate"
+                  >
+                    Harga Katalog (Rp)
+                  </label>
+                  {draft.isManualPrice && draftCatalogMatch?.defaultPrice && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          price: draftCatalogMatch.defaultPrice ?? '',
+                          tierPrices: draftCatalogMatch.tierPrices,
+                          isManualPrice: false,
+                        }))
+                      }
+                      title="Kembalikan ke harga database katalog"
+                      className="text-[10px] font-medium text-slate-600 underline hover:text-slate-900 shrink-0 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
                 <input
                   id="entry-item-price"
                   type="text"
                   inputMode="numeric"
                   value={displayedDraftPrice}
-                  onChange={(e) => setDraft((prev) => ({ ...prev, price: e.target.value }))}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      price: e.target.value,
+                      isManualPrice: true,
+                      tierPrices: undefined,
+                    }))
+                  }
                   onKeyDown={handleEntryFieldKeyDown}
                   placeholder="0"
                   className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
@@ -810,7 +1056,8 @@ export function EditorPanel({
               className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100"
             >
               {populatedItems.map((item, idx) => {
-                const resolved = resolveItemPricing(item, summary.effectiveCode, catalog);
+                const resolved = resolveItemPricing(item, summary.effectiveCode, modeCatalog);
+                const displayUnit = resolveItemUnit(item, modeCatalog);
                 const isEditing = editingItemId === item.id;
                 return (
                   <div
@@ -830,7 +1077,7 @@ export function EditorPanel({
                         {item.name || '(Tanpa nama)'}
                       </p>
                       <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                        {[item.qty || '0', item.unit].filter(Boolean).join(' ')} × Rp{' '}
+                        {[item.qty || '0', displayUnit].filter(Boolean).join(' ')} × Rp{' '}
                         {formatRupiahNumber(resolved.sheetDisplayUnitPrice)} ={' '}
                         <strong className="text-slate-800">
                           Rp {formatRupiahNumber(resolved.sheetDisplayLineTotal)}

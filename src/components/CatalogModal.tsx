@@ -11,12 +11,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AllowedUnit, CatalogProduct } from '../types/invoice';
+import type { CatalogProduct } from '../types/invoice';
 import { downloadCatalogTemplateXlsx, parseExcelFileToCatalog } from '../utils/catalogExcel';
 import type { GoogleSheetLinkConfig } from '../utils/googleSheets';
 import {
-  ALLOWED_UNITS,
+  COMMON_DATABASE_UNITS,
   formatRupiahNumber,
+  isCatalogProductPpnEligible,
+  normalizeDatabaseUnit,
   parseNumericInput,
   searchCatalogProducts,
 } from '../utils/invoiceLogic';
@@ -66,7 +68,7 @@ export function CatalogModal({
 }: CatalogModalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [newName, setNewName] = useState('');
-  const [newUnit, setNewUnit] = useState<AllowedUnit>('PCS');
+  const [newUnit, setNewUnit] = useState<string>('PCS');
   const [newPrice, setNewPrice] = useState('');
   const [newPrice5, setNewPrice5] = useState('');
   const [newPrice10, setNewPrice10] = useState('');
@@ -138,10 +140,11 @@ export function CatalogModal({
     const p40 = cleanNum(newPrice40);
     const hasTier = Boolean(p5 || p10 || p20 || p40);
 
+    const cleanUnit = normalizeDatabaseUnit(newUnit) || 'PCS';
     onAddProduct({
       id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
-      unit: newUnit,
+      unit: cleanUnit,
       defaultPrice: cleanNum(newPrice),
       tierPrices: hasTier ? { '5': p5, '10': p10, '20': p20, '40': p40 } : undefined,
     });
@@ -153,7 +156,7 @@ export function CatalogModal({
     setNewPrice40('');
     setImportStatus({
       type: 'success',
-      text: `"${trimmedName}" (${newUnit}) ditambahkan ke database barang.`,
+      text: `"${trimmedName}" (${cleanUnit}) ditambahkan ke database barang.`,
     });
   };
 
@@ -183,7 +186,7 @@ export function CatalogModal({
               <strong className="text-slate-700">5jt</strong>,{' '}
               <strong className="text-slate-700">10jt</strong>,{' '}
               <strong className="text-slate-700">20jt</strong>, dan{' '}
-              <strong className="text-slate-700">40jt</strong> (satuan: KG, BTG, LBR, BOX, PCS).
+              <strong className="text-slate-700">40jt</strong> (satuan otomatis mengikuti isi database).
             </p>
           </div>
           <button
@@ -448,18 +451,25 @@ export function CatalogModal({
               <label htmlFor="cat-new-unit" className="sr-only">
                 Satuan Barang Baru
               </label>
-              <select
+              <input
                 id="cat-new-unit"
+                type="text"
+                list="cat-unit-datalist"
                 value={newUnit}
-                onChange={(e) => setNewUnit(e.target.value as AllowedUnit)}
-                className="w-full rounded-md border border-slate-300 bg-white px-1.5 py-1.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
-              >
-                {ALLOWED_UNITS.map((unit) => (
-                  <option key={unit} value={unit}>
-                    {unit}
-                  </option>
+                onChange={(e) => setNewUnit(e.target.value.toUpperCase())}
+                placeholder="Satuan"
+                className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs font-medium uppercase text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+              />
+              <datalist id="cat-unit-datalist">
+                {Array.from(
+                  new Set([
+                    ...COMMON_DATABASE_UNITS,
+                    ...products.map((p) => normalizeDatabaseUnit(p.unit)).filter(Boolean),
+                  ]),
+                ).map((unit) => (
+                  <option key={unit} value={unit} />
                 ))}
-              </select>
+              </datalist>
             </div>
             <div className="col-span-4 md:col-span-2">
               <label htmlFor="cat-new-price" className="sr-only">
@@ -594,40 +604,50 @@ export function CatalogModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredProducts.map((product, index) => (
-                  <tr key={product.id} className="hover:bg-slate-50">
-                    <td className="py-2 pr-2 text-slate-400 font-mono-tabular">{index + 1}</td>
-                    <td className="py-2 pr-3 font-medium text-slate-900">{product.name}</td>
-                    <td className="py-2 px-2 text-center font-semibold text-slate-700">
-                      {product.unit}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono-tabular text-slate-800">
-                      {formatCellPrice(product.defaultPrice)}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                      {formatCellPrice(product.tierPrices?.['5'])}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                      {formatCellPrice(product.tierPrices?.['10'])}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                      {formatCellPrice(product.tierPrices?.['20'])}
-                    </td>
-                    <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                      {formatCellPrice(product.tierPrices?.['40'])}
-                    </td>
-                    <td className="py-2 pl-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProduct(product.id)}
-                        aria-label={`Hapus ${product.name} dari database`}
-                        className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filteredProducts.map((product, index) => {
+                  const hasPpn = isCatalogProductPpnEligible(product);
+                  return (
+                    <tr key={product.id} className="hover:bg-slate-50">
+                      <td className="py-2 pr-2 text-slate-400 font-mono-tabular">{index + 1}</td>
+                      <td className="py-2 pr-3 font-medium text-slate-900">
+                        <span>{product.name}</span>
+                        {hasPpn && (
+                          <span className="ml-1.5 inline-block rounded bg-sky-50 border border-sky-200 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
+                            PPN
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-2 text-center font-semibold text-slate-700">
+                        {product.unit}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-800">
+                        {formatCellPrice(product.defaultPrice ?? product.ppnDefaultPrice)}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
+                        {formatCellPrice(product.tierPrices?.['5'] ?? product.ppnTierPrices?.['5'])}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
+                        {formatCellPrice(product.tierPrices?.['10'] ?? product.ppnTierPrices?.['10'])}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
+                        {formatCellPrice(product.tierPrices?.['20'] ?? product.ppnTierPrices?.['20'])}
+                      </td>
+                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
+                        {formatCellPrice(product.tierPrices?.['40'] ?? product.ppnTierPrices?.['40'])}
+                      </td>
+                      <td className="py-2 pl-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProduct(product.id)}
+                          aria-label={`Hapus ${product.name} dari database`}
+                          className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}

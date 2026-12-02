@@ -4,9 +4,11 @@ import {
   buildRecipientDisplayText,
   formatQtyDisplay,
   formatRupiahNumber,
+  getCatalogProductsForMode,
   parseNumericInput,
   resolveInvoiceSummary,
   resolveItemPricing,
+  resolveItemUnit,
 } from './invoiceLogic';
 
 function wrapTextLines(
@@ -56,6 +58,7 @@ export function renderInvoiceToCanvas(
   if (!ctx) return null;
 
   const fontFamily = '"Calibri", "Carlito", "Segoe UI", Arial, sans-serif';
+  const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
   const { effectiveCode, showNormalRow, normalTotal, grandTotal } = resolveInvoiceSummary(
     data,
     catalog,
@@ -205,7 +208,7 @@ export function renderInvoiceToCanvas(
   let curY = bodyTop + 8;
   measuredRows.forEach((row, idx) => {
     const { item, lines, rowH } = row;
-    const resolved = resolveItemPricing(item, effectiveCode, catalog);
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
     const hasQty = item.qty.trim() !== '';
 
     ctx.fillStyle = '#000000';
@@ -222,9 +225,10 @@ export function renderInvoiceToCanvas(
       }
     });
 
-    if (item.unit.trim()) {
+    const displayUnit = resolveItemUnit(item, modeCatalog);
+    if (displayUnit) {
       ctx.textAlign = 'center';
-      ctx.fillText(item.unit.trim(), colX[2] + colWidths[2] / 2, curY + 4);
+      ctx.fillText(displayUnit, colX[2] + colWidths[2] / 2, curY + 4);
     }
 
     const qtyText = formatQtyDisplay(item.qty);

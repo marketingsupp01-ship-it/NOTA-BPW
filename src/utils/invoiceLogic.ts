@@ -23,6 +23,23 @@ const INDONESIAN_MONTHS = [
 ];
 
 export const ALLOWED_UNITS: readonly AllowedUnit[] = ['KG', 'BTG', 'LBR', 'BOX', 'PCS'] as const;
+export const COMMON_DATABASE_UNITS: readonly string[] = [
+  'KG',
+  'KILO',
+  'BTG',
+  'LBR',
+  'BOX',
+  'DUS',
+  'PCS',
+  'ROLL',
+  'ZAK',
+  'SAK',
+  'PAK',
+  'IKAT',
+  'SET',
+  'LITER',
+  'METER',
+] as const;
 export const PRICE_TIER_CODES: readonly PriceTierCode[] = ['AUTO', '', '5', '10', '20', '40', 'TB'] as const;
 
 export const DEFAULT_CREATOR_COLOR = '#1d24ff';
@@ -57,6 +74,20 @@ export function normalizeAllowedUnit(raw: unknown): AllowedUnit | '' {
   if (cleaned === 'PCS' || cleaned === 'PC' || cleaned === 'PIECE' || cleaned === 'PIECES') return 'PCS';
 
   return '';
+}
+
+/**
+ * Normalizes unit strings from database spreadsheets / inputs while preserving exact unit names
+ * such as KILO, DUS, KG, BTG, LBR, BOX, PCS, ZAK, ROLL, etc.
+ * Rejects empty or purely numeric/currency cells so prices are never misread as units.
+ */
+export function normalizeDatabaseUnit(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\s+/g, ' ').replace(/\.+$/g, '').toUpperCase();
+  if (!cleaned) return '';
+  if (!/[A-Z]/.test(cleaned)) return '';
+  if (/^RP[\d.,\s]+$/.test(cleaned)) return '';
+  return cleaned.slice(0, 40);
 }
 
 /**
@@ -186,6 +217,8 @@ export function createDefaultInvoice(
     recipientHeading: 'Kepada Yth.',
     recipientDetails: '',
     priceCode: 'AUTO',
+    isPpnMode: false,
+    ppnPriceCode: 'AUTO',
     items: [createEmptyItem('1')],
     subtotalLabel: 'HARGA NORMAL',
     totalLabel: 'TOTAL',
@@ -384,6 +417,16 @@ export function findCatalogMatch(
   return catalog.find((p) => normalizeProductName(p.name) === norm);
 }
 
+export function resolveItemUnit(
+  item: Pick<InvoiceItem, 'name' | 'unit'>,
+  catalog: CatalogProduct[] = [],
+): string {
+  const explicit = normalizeDatabaseUnit(item.unit);
+  if (explicit) return explicit;
+  const match = findCatalogMatch(item.name, catalog);
+  return match?.unit ? normalizeDatabaseUnit(match.unit) : '';
+}
+
 function normalizeForTokenSearch(raw: string): string {
   return raw
     .toLowerCase()
@@ -508,22 +551,70 @@ export function searchCatalogProducts(
   return [];
 }
 
+export function isProductNamePpn(name: string): boolean {
+  return /\bppn\b/i.test(name);
+}
+
+export function isCatalogProductPpnEligible(product: CatalogProduct): boolean {
+  return Boolean(
+    product.isPpn ||
+      isProductNamePpn(product.name) ||
+      product.ppnDefaultPrice ||
+      product.ppnTierPrices,
+  );
+}
+
+export function isCatalogProductNonPpnEligible(product: CatalogProduct): boolean {
+  return !product.isPpn && !isProductNamePpn(product.name);
+}
+
+export function getCatalogProductsForMode(
+  catalog: CatalogProduct[],
+  isPpnMode: boolean,
+): CatalogProduct[] {
+  if (!isPpnMode) {
+    return catalog.filter(isCatalogProductNonPpnEligible);
+  }
+  return catalog
+    .filter(isCatalogProductPpnEligible)
+    .map((product) => {
+      if (product.ppnDefaultPrice || product.ppnTierPrices) {
+        return {
+          ...product,
+          defaultPrice: product.ppnDefaultPrice ?? product.defaultPrice,
+          tierPrices: product.ppnTierPrices ?? product.tierPrices,
+        };
+      }
+      return product;
+    });
+}
+
+export function getActiveInvoicePriceCode(
+  data: Pick<InvoiceData, 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
+): PriceTierCode {
+  if (data.isPpnMode) {
+    return data.ppnPriceCode === undefined ? 'AUTO' : data.ppnPriceCode;
+  }
+  return data.priceCode ?? '';
+}
+
 /**
  * Resolves the effective concrete tier ('', '5', '10', '20', '40', 'TB') for an invoice.
- * If priceCode is 'AUTO', checks the normal subtotal against thresholds 5jt / 10jt / 20jt / 40jt.
+ * If active price code is 'AUTO', checks the normal subtotal against thresholds 5jt / 10jt / 20jt / 40jt.
  */
 export function resolveEffectivePriceCode(
-  data: Pick<InvoiceData, 'items' | 'priceCode'>,
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
   catalog: CatalogProduct[] = [],
 ): '' | '5' | '10' | '20' | '40' | 'TB' {
-  const rawCode = data.priceCode ?? '';
+  const rawCode = getActiveInvoicePriceCode(data);
   if (rawCode !== 'AUTO') {
     return rawCode;
   }
 
+  const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
   let normalTotal = 0;
   for (const item of data.items) {
-    const match = findCatalogMatch(item.name, catalog);
+    const match = findCatalogMatch(item.name, modeCatalog);
     const unitPrice = item.price.trim()
       ? parseNumericInput(item.price)
       : parseNumericInput(match?.defaultPrice ?? '');
@@ -542,20 +633,25 @@ export function resolveItemPricing(
   catalog: CatalogProduct[] = [],
 ): ResolvedItemPricing {
   const catalogMatch = findCatalogMatch(item.name, catalog);
+  const isManual = Boolean(item.isManualPrice);
 
-  const manualOrCatalogPrice = item.price.trim()
+  const manualOrCatalogPrice = isManual
     ? parseNumericInput(item.price)
-    : parseNumericInput(catalogMatch?.defaultPrice ?? '');
+    : item.price.trim()
+      ? parseNumericInput(item.price)
+      : parseNumericInput(catalogMatch?.defaultPrice ?? '');
 
-  const mergedTierPrices = {
-    ...(catalogMatch?.tierPrices ?? {}),
-    ...(item.tierPrices ?? {}),
-  };
+  const mergedTierPrices = isManual
+    ? {}
+    : {
+        ...(catalogMatch?.tierPrices ?? {}),
+        ...(item.tierPrices ?? {}),
+      };
 
   const tierKey: '5' | '10' | '20' | '40' | null =
     effectiveCode === 'TB' ? '40' : effectiveCode || null;
 
-  const rawTierPrice = tierKey ? mergedTierPrices[tierKey] : undefined;
+  const rawTierPrice = !isManual && tierKey ? mergedTierPrices[tierKey] : undefined;
   const parsedTierPrice = rawTierPrice ? parseNumericInput(rawTierPrice) : 0;
   const effectiveTierUnitPrice = parsedTierPrice > 0 ? parsedTierPrice : manualOrCatalogPrice;
 
@@ -568,10 +664,11 @@ export function resolveItemPricing(
   const sheetDisplayUnitPrice = effectiveTierUnitPrice;
   const sheetDisplayLineTotal = tierLineTotal;
 
-  const hasAnyPrice =
-    item.price.trim() !== '' ||
-    parsedTierPrice > 0 ||
-    (manualOrCatalogPrice > 0 && Boolean(catalogMatch));
+  const hasAnyPrice = isManual
+    ? item.price.trim() !== ''
+    : item.price.trim() !== '' ||
+      parsedTierPrice > 0 ||
+      (manualOrCatalogPrice > 0 && Boolean(catalogMatch));
 
   return {
     normalUnitPrice: manualOrCatalogPrice,
@@ -592,15 +689,16 @@ export interface ResolvedInvoiceSummary {
 }
 
 export function resolveInvoiceSummary(
-  data: Pick<InvoiceData, 'items' | 'priceCode'>,
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
   catalog: CatalogProduct[] = [],
 ): ResolvedInvoiceSummary {
+  const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
   const effectiveCode = resolveEffectivePriceCode(data, catalog);
   let normalTotal = 0;
   let grandTotal = 0;
 
   for (const item of data.items) {
-    const resolved = resolveItemPricing(item, effectiveCode, catalog);
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
     normalTotal += resolved.normalLineTotal;
     grandTotal += resolved.tierLineTotal;
   }

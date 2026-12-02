@@ -4,9 +4,11 @@ import {
   buildRecipientDisplayText,
   formatQtyDisplay,
   formatRupiahNumber,
+  getCatalogProductsForMode,
   parseNumericInput,
   resolveInvoiceSummary,
   resolveItemPricing,
+  resolveItemUnit,
 } from '../utils/invoiceLogic';
 
 interface InvoiceSheetProps {
@@ -19,6 +21,7 @@ export const SHEET_WIDTH_PX = 1122; // 297mm at 96dpi (A4 Landscape width)
 export const SHEET_HEIGHT_PX = 794; // 210mm at 96dpi (A4 Landscape height)
 
 export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProps) {
+  const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
   const { effectiveCode, showNormalRow, normalTotal, grandTotal } = resolveInvoiceSummary(
     data,
     catalog,
@@ -149,7 +152,7 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
 
             <tbody>
               {data.items.map((item, idx) => {
-                const resolved = resolveItemPricing(item, effectiveCode, catalog);
+                const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
                 const hasQty = item.qty.trim() !== '';
                 const qtyText = formatQtyDisplay(item.qty);
                 const dividerClass =
@@ -172,7 +175,7 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
                     <td
                       className={`border-x border-black text-center text-[16.5px] leading-[1.35] px-1.5 pt-1.5 pb-1 text-black ${dividerClass}`}
                     >
-                      {item.unit}
+                      {resolveItemUnit(item, modeCatalog)}
                     </td>
                     <td
                       className={`border-x border-black text-center text-[16.5px] leading-[1.35] px-1.5 pt-1.5 pb-1 text-black tabular-nums ${dividerClass}`}

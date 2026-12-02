@@ -36,9 +36,10 @@ import {
   createSampleInvoice,
   finalizeInvoiceToHistory,
   formatRupiahNumber,
+  getCatalogProductsForMode,
   hasInvoiceContent,
   isRecipientNameValid,
-  normalizeAllowedUnit,
+  normalizeDatabaseUnit,
   normalizePriceCode,
   removeItemFromList,
   resolveInvoiceSummary,
@@ -77,6 +78,9 @@ function catalogSignature(products: CatalogProduct[]): string {
       unit: p.unit,
       defaultPrice: p.defaultPrice ?? '',
       tierPrices: p.tierPrices ?? null,
+      isPpn: Boolean(p.isPpn),
+      ppnDefaultPrice: p.ppnDefaultPrice ?? '',
+      ppnTierPrices: p.ppnTierPrices ?? null,
     })),
   );
 }
@@ -97,9 +101,12 @@ function normalizeLoadedInvoice(parsed: InvoiceData, syncDate = false): InvoiceD
     creatorColor: parsed.creatorColor || DEFAULT_CREATOR_COLOR,
     subtotalLabel: parsed.subtotalLabel?.trim() || 'HARGA NORMAL',
     priceCode: parsed.priceCode === undefined ? 'AUTO' : normalizePriceCode(parsed.priceCode),
+    isPpnMode: Boolean(parsed.isPpnMode),
+    ppnPriceCode:
+      parsed.ppnPriceCode === undefined ? 'AUTO' : normalizePriceCode(parsed.ppnPriceCode),
     items: parsed.items.map((item) => ({
       ...item,
-      unit: normalizeAllowedUnit(item.unit),
+      unit: normalizeDatabaseUnit(item.unit),
     })),
   };
 }
@@ -161,9 +168,14 @@ function loadCatalogProducts(): CatalogProduct[] {
       .map((item) => ({
         id: String(item.id || `cat-${Math.random().toString(36).slice(2, 8)}`),
         name: String(item.name).trim(),
-        unit: normalizeAllowedUnit(item.unit) || 'PCS',
+        unit: normalizeDatabaseUnit(item.unit) || 'PCS',
         defaultPrice: item.defaultPrice ? String(item.defaultPrice) : undefined,
         tierPrices: item.tierPrices && typeof item.tierPrices === 'object' ? item.tierPrices : undefined,
+        ...(item.isPpn ? { isPpn: true } : {}),
+        ...(item.ppnDefaultPrice ? { ppnDefaultPrice: String(item.ppnDefaultPrice) } : {}),
+        ...(item.ppnTierPrices && typeof item.ppnTierPrices === 'object'
+          ? { ppnTierPrices: item.ppnTierPrices }
+          : {}),
       }));
   } catch {
     return [];
@@ -530,23 +542,32 @@ export default function App() {
 
   const handleReplaceCatalog = useCallback((products: CatalogProduct[], silent = false) => {
     setCatalog(products);
-    setInvoice((prev) => ({
-      ...prev,
-      items: prev.items.map((item) => {
-        const match = products.find(
-          (p) =>
-            p.name.trim().replace(/\s+/g, ' ').toLowerCase() ===
-            item.name.trim().replace(/\s+/g, ' ').toLowerCase(),
-        );
-        if (!match) return item;
-        return {
-          ...item,
-          unit: match.unit,
-          price: match.defaultPrice ?? item.price,
-          tierPrices: match.tierPrices,
-        };
-      }),
-    }));
+    setInvoice((prev) => {
+      const modeCatalog = getCatalogProductsForMode(products, Boolean(prev.isPpnMode));
+      return {
+        ...prev,
+        items: prev.items.map((item) => {
+          const match = modeCatalog.find(
+            (p) =>
+              p.name.trim().replace(/\s+/g, ' ').toLowerCase() ===
+              item.name.trim().replace(/\s+/g, ' ').toLowerCase(),
+          );
+          if (!match) return item;
+          if (item.isManualPrice) {
+            return {
+              ...item,
+              unit: item.unit.trim() || match.unit,
+            };
+          }
+          return {
+            ...item,
+            unit: match.unit,
+            price: match.defaultPrice ?? item.price,
+            tierPrices: match.tierPrices,
+          };
+        }),
+      };
+    });
     if (!silent) {
       setFeedbackMessage(`Database barang diperbarui (${products.length} item)`);
     }
@@ -963,22 +984,40 @@ export default function App() {
               <span className="font-medium text-slate-800 whitespace-nowrap">
                 A4 Landscape (297 × 210 mm)
               </span>
-              {(invoice.priceCode === 'AUTO' || invoice.priceCode) && (
-                <>
-                  <span aria-hidden="true" className="text-slate-300">
-                    ·
-                  </span>
-                  <span className="font-semibold text-slate-900 whitespace-nowrap">
-                    {invoice.priceCode === 'AUTO'
-                      ? summary.effectiveCode
-                        ? `Auto (${summary.effectiveCode}jt)`
-                        : 'Auto (Normal)'
-                      : invoice.priceCode === 'TB'
-                        ? 'Kode: TB (40jt)'
-                        : `Kode: ${invoice.priceCode}jt`}
-                  </span>
-                </>
-              )}
+              {(() => {
+                const isPpn = Boolean(invoice.isPpnMode);
+                const activeCode = isPpn
+                  ? invoice.ppnPriceCode === undefined
+                    ? 'AUTO'
+                    : invoice.ppnPriceCode
+                  : invoice.priceCode;
+                if (!isPpn && activeCode !== 'AUTO' && !activeCode) return null;
+                const modeLabel =
+                  activeCode === 'AUTO'
+                    ? summary.effectiveCode
+                      ? `Auto (${summary.effectiveCode}jt)`
+                      : 'Auto (Normal)'
+                    : activeCode === 'TB'
+                      ? 'Kode: TB (40jt)'
+                      : activeCode
+                        ? `Kode: ${activeCode}jt`
+                        : 'Normal';
+                return (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
+                    </span>
+                    <span
+                      data-testid="preview-price-mode-badge"
+                      className={`font-semibold whitespace-nowrap ${
+                        isPpn ? 'text-sky-800' : 'text-slate-900'
+                      }`}
+                    >
+                      {isPpn ? `PPN · ${modeLabel}` : modeLabel}
+                    </span>
+                  </>
+                );
+              })()}
               <span aria-hidden="true" className="text-slate-300">
                 /
               </span>

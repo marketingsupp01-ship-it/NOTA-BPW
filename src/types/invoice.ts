@@ -12,18 +12,22 @@ export interface TierPriceMap {
 export interface CatalogProduct {
   id: string;
   name: string;
-  unit: AllowedUnit;
+  unit: string;
   defaultPrice?: string;
   tierPrices?: TierPriceMap;
+  isPpn?: boolean;
+  ppnDefaultPrice?: string;
+  ppnTierPrices?: TierPriceMap;
 }
 
 export interface InvoiceItem {
   id: string;
   name: string;
-  unit: AllowedUnit | '';
+  unit: string;
   qty: string;
   price: string;
   tierPrices?: TierPriceMap;
+  isManualPrice?: boolean;
 }
 
 export interface AttentionLine {
@@ -49,6 +53,8 @@ export interface InvoiceData {
   recipientHeading: string;
   recipientDetails: string;
   priceCode: PriceTierCode;
+  isPpnMode?: boolean;
+  ppnPriceCode?: PriceTierCode;
   items: InvoiceItem[];
   subtotalLabel: string;
   totalLabel: string;

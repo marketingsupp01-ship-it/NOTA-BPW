@@ -23,16 +23,19 @@ import {
   formatQtyDisplay,
   formatRupiahNumber,
   formatTodayPlaceDate,
+  getCatalogProductsForMode,
   getSearchTokens,
   hasInvoiceContent,
   isRecipientNameValid,
   normalizeAllowedUnit,
+  normalizeDatabaseUnit,
   normalizePriceCode,
   parseNumericInput,
   removeItemFromList,
   resolveAutoTierFromTotal,
   resolveInvoiceSummary,
   resolveItemPricing,
+  resolveItemUnit,
   searchCatalogProducts,
   syncDateTextToToday,
   upsertHistoryRecord,
@@ -264,23 +267,23 @@ test('parseWorkbookSheets merges satuan, katalog, 5jt, 10jt, 20jt, 40jt sheets a
   });
 });
 
-test('parseCatalogRows parses single-sheet rows and normalizes units', () => {
+test('parseCatalogRows parses single-sheet rows and preserves database units', () => {
   const rows = [
     ['NAMA BARANG', 'SATUAN', 'HARGA'],
     ['Besi Beton 10mm', 'btg', '72.000'],
-    ['Triplek 9mm', 'Lembar', 135000],
+    ['Paku 1kg', 'Kilo', 18000],
     ['', '', ''],
-    ['Kawat Bendrat', 'kg', '24000'],
+    ['Paku 30kg', 'dus', 495000],
     ['Produk Custom', 'LITER', '15000'],
   ];
   const result = parseCatalogRows(rows);
   assert.equal(result.products.length, 4);
   assert.equal(result.products[0].unit, 'BTG');
   assert.equal(result.products[0].defaultPrice, '72000');
-  assert.equal(result.products[1].unit, 'LBR');
-  assert.equal(result.products[2].unit, 'KG');
-  assert.equal(result.products[3].unit, 'PCS');
-  assert.equal(result.invalidUnitCount, 1);
+  assert.equal(result.products[1].unit, 'KILO');
+  assert.equal(result.products[2].unit, 'DUS');
+  assert.equal(result.products[3].unit, 'LITER');
+  assert.equal(result.invalidUnitCount, 0);
 });
 
 test('parseNumericInput and formatRupiahNumber handle Indonesian number formats', () => {
@@ -502,4 +505,230 @@ test('isRecipientNameValid enforces non-empty recipient name and notification me
   assert.equal(isRecipientNameValid({ recipientDetails: '   \n  ' }), false);
   assert.equal(isRecipientNameValid({ recipientDetails: 'TB. MAJU JAYA' }), true);
   assert.match(REQUIRED_RECIPIENT_NAME_NOTIFICATION, /\/tanya di wa/i);
+});
+
+test('resolveItemPricing respects manual price override even when catalog item has tier prices', () => {
+  const catalog = createSampleCatalog();
+  const manualItem = {
+    id: 'manual-override-1',
+    name: catalog[0].name,
+    unit: catalog[0].unit,
+    qty: '100',
+    price: '82500',
+    isManualPrice: true,
+  };
+
+  const p5 = resolveItemPricing(manualItem, '5', catalog);
+  assert.equal(p5.normalUnitPrice, 82500);
+  assert.equal(p5.sheetDisplayUnitPrice, 82500);
+  assert.equal(p5.sheetDisplayLineTotal, 8250000);
+
+  const pTB = resolveItemPricing(manualItem, 'TB', catalog);
+  assert.equal(pTB.sheetDisplayUnitPrice, 82500);
+
+  const s5 = resolveInvoiceSummary({ items: [manualItem], priceCode: '5' }, catalog);
+  assert.equal(s5.grandTotal, 8250000);
+  assert.equal(s5.showNormalRow, false);
+});
+
+test('PPN mode filters catalog to PPN-only items when active and hides PPN items when inactive', () => {
+  const mixedCatalog = [
+    {
+      id: 'reg-1',
+      name: 'Besi Beton 10mm',
+      unit: 'BTG' as const,
+      defaultPrice: '78000',
+      tierPrices: { '5': '76000', '10': '74500' },
+    },
+    {
+      id: 'ppn-1',
+      name: 'Besi Beton 10mm PPN',
+      unit: 'BTG' as const,
+      defaultPrice: '86580',
+      tierPrices: { '5': '84360', '10': '82695', '40': '78810' },
+      isPpn: true,
+    },
+    {
+      id: 'dual-1',
+      name: 'Kawat Bendrat',
+      unit: 'KG' as const,
+      defaultPrice: '26000',
+      tierPrices: { '5': '25000' },
+      ppnDefaultPrice: '28860',
+      ppnTierPrices: { '5': '27750', '40': '25530' },
+    },
+  ];
+
+  const nonPpnList = getCatalogProductsForMode(mixedCatalog, false);
+  assert.deepEqual(
+    nonPpnList.map((p) => p.name),
+    ['Besi Beton 10mm', 'Kawat Bendrat'],
+  );
+  assert.equal(nonPpnList[1].defaultPrice, '26000');
+
+  const ppnList = getCatalogProductsForMode(mixedCatalog, true);
+  assert.deepEqual(
+    ppnList.map((p) => p.name),
+    ['Besi Beton 10mm PPN', 'Kawat Bendrat'],
+  );
+  assert.equal(ppnList[0].defaultPrice, '86580');
+  assert.equal(ppnList[1].defaultPrice, '28860');
+  assert.deepEqual(ppnList[1].tierPrices, { '5': '27750', '40': '25530' });
+
+  const ppnSummary5 = resolveInvoiceSummary(
+    {
+      isPpnMode: true,
+      priceCode: '',
+      ppnPriceCode: '5',
+      items: [
+        {
+          id: 'row-1',
+          name: 'Besi Beton 10mm PPN',
+          unit: 'BTG',
+          qty: '10',
+          price: '86580',
+        },
+      ],
+    },
+    mixedCatalog,
+  );
+  assert.equal(ppnSummary5.effectiveCode, '5');
+  assert.equal(ppnSummary5.normalTotal, 865800);
+  assert.equal(ppnSummary5.grandTotal, 843600);
+  assert.equal(ppnSummary5.showNormalRow, true);
+
+  const ppnSummaryAuto = resolveInvoiceSummary(
+    {
+      isPpnMode: true,
+      priceCode: '',
+      ppnPriceCode: 'AUTO',
+      items: [
+        {
+          id: 'row-2',
+          name: 'Besi Beton 10mm PPN',
+          unit: 'BTG',
+          qty: '100',
+          price: '',
+        },
+      ],
+    },
+    mixedCatalog,
+  );
+  assert.equal(ppnSummaryAuto.effectiveCode, '5');
+  assert.equal(ppnSummaryAuto.normalTotal, 8658000);
+  assert.equal(ppnSummaryAuto.grandTotal, 8436000);
+
+  const ppnSummaryTB = resolveInvoiceSummary(
+    {
+      isPpnMode: true,
+      priceCode: '5',
+      ppnPriceCode: 'TB',
+      items: [
+        {
+          id: 'row-3',
+          name: 'Kawat Bendrat',
+          unit: 'KG',
+          qty: '10',
+          price: '',
+        },
+      ],
+    },
+    mixedCatalog,
+  );
+  assert.equal(ppnSummaryTB.effectiveCode, 'TB');
+  assert.equal(ppnSummaryTB.showNormalRow, false);
+  assert.equal(ppnSummaryTB.grandTotal, 255300);
+});
+
+test('parseWorkbookSheets keeps PPN tabs and PPN-named items separated from non-PPN catalog prices', () => {
+  const result = parseWorkbookSheets([
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Besi Beton 10mm', 78000],
+        ['Besi Beton 10mm PPN', 86580],
+      ],
+    },
+    {
+      sheetName: '5jt',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Besi Beton 10mm', 76000],
+      ],
+    },
+    {
+      sheetName: 'katalog ppn',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Besi Beton 10mm', 86580],
+        ['Kanal C PPN Tab', 111000],
+      ],
+    },
+    {
+      sheetName: 'ppn 5jt',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Besi Beton 10mm', 84360],
+        ['Kanal C PPN Tab', 108000],
+      ],
+    },
+  ]);
+
+  const besiNonPpnList = getCatalogProductsForMode(result.products, false);
+  assert.deepEqual(
+    besiNonPpnList.map((p) => p.name),
+    ['Besi Beton 10mm'],
+  );
+  assert.equal(besiNonPpnList[0].defaultPrice, '78000');
+  assert.equal(besiNonPpnList[0].tierPrices?.['5'], '76000');
+
+  const ppnList = getCatalogProductsForMode(result.products, true);
+  assert.deepEqual(
+    ppnList.map((p) => p.name),
+    ['Besi Beton 10mm', 'Besi Beton 10mm PPN', 'Kanal C PPN Tab'],
+  );
+  assert.equal(ppnList[0].defaultPrice, '86580');
+  assert.equal(ppnList[0].tierPrices?.['5'], '84360');
+  assert.equal(ppnList[1].defaultPrice, '86580');
+  assert.equal(ppnList[2].defaultPrice, '111000');
+  assert.equal(ppnList[2].tierPrices?.['5'], '108000');
+});
+
+test('satuan follows database automatically (e.g. Paku 1kg -> KILO, Paku 30kg -> DUS)', () => {
+  assert.equal(normalizeDatabaseUnit('kilo'), 'KILO');
+  assert.equal(normalizeDatabaseUnit('Dus'), 'DUS');
+  assert.equal(normalizeDatabaseUnit('18000'), '');
+
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Paku 1kg', 18000],
+        ['Paku 30kg', 495000],
+      ],
+    },
+    {
+      sheetName: 'satuan',
+      rows: [
+        ['NAMA BARANG', 'SATUAN'],
+        ['Paku 1kg', 'KILO'],
+        ['Paku 30kg', 'DUS'],
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.products.length, 2);
+  assert.equal(parsed.products[0].unit, 'KILO');
+  assert.equal(parsed.products[1].unit, 'DUS');
+
+  assert.equal(
+    resolveItemUnit({ name: 'Paku 1kg', unit: '' }, parsed.products),
+    'KILO',
+  );
+  assert.equal(
+    resolveItemUnit({ name: 'Paku 30kg', unit: '' }, parsed.products),
+    'DUS',
+  );
 });

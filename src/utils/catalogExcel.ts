@@ -1,8 +1,8 @@
 import * as XLSX from 'xlsx';
-import type { AllowedUnit, CatalogProduct, TierPriceMap } from '../types/invoice';
+import type { CatalogProduct, TierPriceMap } from '../types/invoice';
 import {
   createSampleCatalog,
-  normalizeAllowedUnit,
+  normalizeDatabaseUnit,
   normalizeProductName,
   parseNumericInput,
 } from './invoiceLogic';
@@ -74,16 +74,36 @@ function findExactTierColumn(headers: string[], tier: '5' | '10' | '20' | '40'):
 
 type SheetRole = 'satuan' | 'katalog' | '5' | '10' | '20' | '40' | 'generic';
 
-export function classifySheetRole(sheetName: string): SheetRole {
+export interface SheetClassification {
+  role: SheetRole;
+  isPpnSheet: boolean;
+}
+
+export function classifySheetInfo(sheetName: string): SheetClassification {
   const normalized = sheetName.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (!normalized) return 'generic';
-  if (normalized.includes('satuan') || normalized === 'unit') return 'satuan';
-  if (normalized.includes('katalog') || normalized.includes('catalog') || normalized === 'normal') return 'katalog';
-  if (normalized === '5' || normalized === '5jt' || normalized === '5juta') return '5';
-  if (normalized === '10' || normalized === '10jt' || normalized === '10juta') return '10';
-  if (normalized === '20' || normalized === '20jt' || normalized === '20juta') return '20';
-  if (normalized === '40' || normalized === '40jt' || normalized === '40juta') return '40';
-  return 'generic';
+  if (!normalized) return { role: 'generic', isPpnSheet: false };
+  const isPpnSheet = normalized.includes('ppn');
+  const base = normalized.replace(/ppn/g, '');
+  if (base.includes('satuan') || base === 'unit') {
+    return { role: 'satuan', isPpnSheet };
+  }
+  if (
+    (isPpnSheet && (base === '' || base === 'harga')) ||
+    base.includes('katalog') ||
+    base.includes('catalog') ||
+    base === 'normal'
+  ) {
+    return { role: 'katalog', isPpnSheet };
+  }
+  if (base === '5' || base === '5jt' || base === '5juta') return { role: '5', isPpnSheet };
+  if (base === '10' || base === '10jt' || base === '10juta') return { role: '10', isPpnSheet };
+  if (base === '20' || base === '20jt' || base === '20juta') return { role: '20', isPpnSheet };
+  if (base === '40' || base === '40jt' || base === '40juta') return { role: '40', isPpnSheet };
+  return { role: 'generic', isPpnSheet };
+}
+
+export function classifySheetRole(sheetName: string): SheetRole {
+  return classifySheetInfo(sheetName).role;
 }
 
 interface ParsedSheetInput {
@@ -105,7 +125,7 @@ function isPureRowNumber(val: unknown): boolean {
 
 /**
  * Pure multi-sheet parser that merges product names, units (from 'satuan' or any sheet),
- * normal catalog prices (from 'katalog' or price column), and tier prices (5jt, 10jt, 20jt, 40jt).
+ * normal catalog prices, tier prices (5jt, 10jt, 20jt, 40jt), and PPN variants/sheets.
  * Handles flexible column layouts (e.g., [Nama, Harga], [No, Nama, Harga], [Nama, Satuan, Harga]).
  */
 export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportResult {
@@ -117,9 +137,14 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     string,
     {
       name: string;
-      unit?: AllowedUnit;
+      unit?: string;
+      hasSatuanSheetUnit: boolean;
+      nameHasPpn: boolean;
+      hasNonPpnSource: boolean;
       defaultPrice?: string;
       tierPrices: TierPriceMap;
+      ppnDefaultPrice?: string;
+      ppnTierPrices: TierPriceMap;
     }
   >();
 
@@ -131,7 +156,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     const rows = sheet.rows;
     if (!Array.isArray(rows) || rows.length === 0) continue;
 
-    const role = classifySheetRole(sheet.sheetName);
+    const { role, isPpnSheet } = classifySheetInfo(sheet.sheetName);
     detectedSheets.push(sheet.sheetName);
 
     let headerRowIndex = -1;
@@ -196,18 +221,54 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       }
 
       const key = normalizeProductName(rawName);
+      const nameHasPpn = /\bppn\b/i.test(rawName);
       let entry = productMap.get(key);
       if (!entry) {
-        entry = { name: rawName, tierPrices: {} };
+        entry = {
+          name: rawName,
+          hasSatuanSheetUnit: false,
+          nameHasPpn,
+          hasNonPpnSource: false,
+          tierPrices: {},
+          ppnTierPrices: {},
+        };
         productMap.set(key, entry);
       }
+
+      const targetAsPpnBucket = isPpnSheet && !nameHasPpn;
+      if (!isPpnSheet && role !== 'satuan') {
+        entry.hasNonPpnSource = true;
+      }
+
+      const assignTier = (tier: '5' | '10' | '20' | '40', val: string) => {
+        if (targetAsPpnBucket) {
+          entry.ppnTierPrices[tier] = val;
+        } else {
+          entry.tierPrices[tier] = val;
+        }
+      };
+
+      const assignDefault = (val: string, overwrite: boolean) => {
+        if (targetAsPpnBucket) {
+          if (overwrite || !entry.ppnDefaultPrice) {
+            entry.ppnDefaultPrice = val;
+          }
+        } else if (overwrite || !entry.defaultPrice) {
+          entry.defaultPrice = val;
+        }
+      };
 
       // Extract unit if unitCol is known or positional
       if (unitCol >= 0 && row[unitCol] !== undefined) {
         const rawUnit = cellToString(row[unitCol]);
-        const normalized = normalizeAllowedUnit(rawUnit);
+        const normalized = normalizeDatabaseUnit(rawUnit);
         if (normalized) {
-          entry.unit = normalized;
+          if (role === 'satuan' || !entry.hasSatuanSheetUnit) {
+            entry.unit = normalized;
+            if (role === 'satuan') {
+              entry.hasSatuanSheetUnit = true;
+            }
+          }
         } else if (
           headerRowIndex === -1 &&
           (role === '5' || role === '10' || role === '20' || role === '40' || role === 'katalog' || role === 'generic') &&
@@ -218,9 +279,9 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           const priceFromUnitCol = parsePriceCell(rawUnit);
           if (priceFromUnitCol) {
             if (role === '5' || role === '10' || role === '20' || role === '40') {
-              entry.tierPrices[role] = priceFromUnitCol;
-            } else if (role === 'katalog' || !entry.defaultPrice) {
-              entry.defaultPrice = priceFromUnitCol;
+              assignTier(role, priceFromUnitCol);
+            } else {
+              assignDefault(priceFromUnitCol, role === 'katalog');
             }
           }
         } else if (rawUnit && headerRowIndex >= 0 && unitCol >= 0) {
@@ -231,19 +292,19 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       // Extract single-sheet multi-tier columns if present
       if (col5 >= 0) {
         const p5 = parsePriceCell(row[col5]);
-        if (p5) entry.tierPrices['5'] = p5;
+        if (p5) assignTier('5', p5);
       }
       if (col10 >= 0) {
         const p10 = parsePriceCell(row[col10]);
-        if (p10) entry.tierPrices['10'] = p10;
+        if (p10) assignTier('10', p10);
       }
       if (col20 >= 0) {
         const p20 = parsePriceCell(row[col20]);
-        if (p20) entry.tierPrices['20'] = p20;
+        if (p20) assignTier('20', p20);
       }
       if (col40 >= 0) {
         const p40 = parsePriceCell(row[col40]);
-        if (p40) entry.tierPrices['40'] = p40;
+        if (p40) assignTier('40', p40);
       }
 
       // Determine primary price column for this row (only inspect columns after nameCol so row numbers aren't misread as prices)
@@ -265,11 +326,9 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         const p = parsePriceCell(row[effectivePriceCol]);
         if (p) {
           if (role === '5' || role === '10' || role === '20' || role === '40') {
-            entry.tierPrices[role] = p;
-          } else if (role === 'katalog') {
-            entry.defaultPrice = p;
-          } else if (!entry.defaultPrice) {
-            entry.defaultPrice = p;
+            assignTier(role, p);
+          } else {
+            assignDefault(p, role === 'katalog');
           }
         }
       }
@@ -281,13 +340,38 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
   for (const entry of productMap.values()) {
     const hasTier =
       entry.tierPrices['5'] || entry.tierPrices['10'] || entry.tierPrices['20'] || entry.tierPrices['40'];
-    products.push({
-      id: `cat-${Date.now()}-${idx++}-${Math.random().toString(36).slice(2, 6)}`,
-      name: entry.name,
-      unit: entry.unit ?? 'PCS',
-      defaultPrice: entry.defaultPrice,
-      tierPrices: hasTier ? entry.tierPrices : undefined,
-    });
+    const hasPpnTier =
+      entry.ppnTierPrices['5'] ||
+      entry.ppnTierPrices['10'] ||
+      entry.ppnTierPrices['20'] ||
+      entry.ppnTierPrices['40'];
+    const onlyPpnSource =
+      !entry.hasNonPpnSource &&
+      !entry.defaultPrice &&
+      !hasTier &&
+      (Boolean(entry.ppnDefaultPrice) || Boolean(hasPpnTier));
+
+    if (onlyPpnSource) {
+      products.push({
+        id: `cat-${Date.now()}-${idx++}-${Math.random().toString(36).slice(2, 6)}`,
+        name: entry.name,
+        unit: entry.unit ?? 'PCS',
+        defaultPrice: entry.ppnDefaultPrice,
+        tierPrices: hasPpnTier ? entry.ppnTierPrices : undefined,
+        isPpn: true,
+      });
+    } else {
+      products.push({
+        id: `cat-${Date.now()}-${idx++}-${Math.random().toString(36).slice(2, 6)}`,
+        name: entry.name,
+        unit: entry.unit ?? 'PCS',
+        defaultPrice: entry.defaultPrice,
+        tierPrices: hasTier ? entry.tierPrices : undefined,
+        ...(entry.nameHasPpn ? { isPpn: true } : {}),
+        ...(entry.ppnDefaultPrice ? { ppnDefaultPrice: entry.ppnDefaultPrice } : {}),
+        ...(hasPpnTier ? { ppnTierPrices: entry.ppnTierPrices } : {}),
+      });
+    }
   }
 
   return { products, skippedRows, invalidUnitCount, detectedSheets };

@@ -44,11 +44,13 @@ export function sanitizeInvoiceDataForFirestore(data: InvoiceData): InvoiceData 
       const cleanItem: InvoiceData['items'][number] = {
         id: clampStr(item.id || `item-${idx + 1}`, 128),
         name: clampStr(item.name, 200),
-        unit: item.unit || '',
+        unit: clampStr(item.unit, 40),
         qty: clampStr(item.qty, 40),
         price: clampStr(item.price, 40),
       };
-      if (item.tierPrices && typeof item.tierPrices === 'object') {
+      if (item.isManualPrice) {
+        cleanItem.isManualPrice = true;
+      } else if (item.tierPrices && typeof item.tierPrices === 'object') {
         const tiers: NonNullable<InvoiceData['items'][number]['tierPrices']> = {};
         if (item.tierPrices['5']) tiers['5'] = clampStr(item.tierPrices['5'], 40);
         if (item.tierPrices['10']) tiers['10'] = clampStr(item.tierPrices['10'], 40);
@@ -80,6 +82,8 @@ export function sanitizeInvoiceDataForFirestore(data: InvoiceData): InvoiceData 
     recipientHeading: clampStr(data.recipientHeading, 120),
     recipientDetails: clampStr(data.recipientDetails, 500),
     priceCode: normalizePriceCode(String(data.priceCode ?? 'AUTO')),
+    isPpnMode: Boolean(data.isPpnMode),
+    ppnPriceCode: normalizePriceCode(String(data.ppnPriceCode ?? 'AUTO')),
     items: safeItems,
     subtotalLabel: clampStr(data.subtotalLabel || 'HARGA NORMAL', 120),
     totalLabel: clampStr(data.totalLabel || 'TOTAL', 120),
