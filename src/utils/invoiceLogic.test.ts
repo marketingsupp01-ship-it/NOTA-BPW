@@ -732,3 +732,95 @@ test('satuan follows database automatically (e.g. Paku 1kg -> KILO, Paku 30kg ->
     'DUS',
   );
 });
+
+test('parseWorkbookSheets keeps exact 40jt and TB prices and never overwrites them with PPN, diskon, or 40% columns', () => {
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NO', 'NAMA BARANG', 'HARGA KATALOG'],
+        [1, 'Besi Beton 10mm', 'Rp 114.000,-'],
+        [2, 'Seng Gelombang', '114,000'],
+      ],
+    },
+    {
+      sheetName: '40jt / TB',
+      rows: [
+        ['DAFTAR HARGA KHUSUS 40 JT & TB'],
+        ['NO', 'NAMA BARANG', 'DISKON 40JT', 'PPN', 'HARGA 40JT / TB'],
+        [1, 'Besi Beton 10mm', 11400, 11400, 95000],
+        [2, 'Seng Gelombang', '11.400', '11.400', '98.500,-'],
+      ],
+    },
+    {
+      sheetName: 'rekap diskon',
+      rows: [
+        ['NAMA BARANG', '40%', 'NO 40', 'PPN'],
+        ['Besi Beton 10mm', 11400, 40, 11400],
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.products.length, 2);
+  assert.equal(parsed.products[0].defaultPrice, '114000');
+  assert.equal(parsed.products[0].tierPrices?.['40'], '95000');
+  assert.equal(parsed.products[1].defaultPrice, '114000');
+  assert.equal(parsed.products[1].tierPrices?.['40'], '98500');
+
+  const tbSheet = parseWorkbookSheets([
+    {
+      sheetName: 'Harga TB',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['Paku 30kg', 440000],
+      ],
+    },
+  ]);
+  assert.equal(tbSheet.products[0].tierPrices?.['40'], '440000');
+});
+
+test('parseNumericInput parses Indonesian and English thousands plus trailing comma-dash suffixes accurately', () => {
+  assert.equal(parseNumericInput('Rp 114.000,-'), 114000);
+  assert.equal(parseNumericInput('114,000'), 114000);
+  assert.equal(parseNumericInput('11,400'), 11400);
+  assert.equal(parseNumericInput('11.400'), 11400);
+  assert.equal(parseNumericInput('10,5'), 10.5);
+});
+
+test('resolveItemPricing and resolveInvoiceSummary use live catalog 40jt/TB prices even if item snapshot held stale 11400', () => {
+  const catalog = [
+    {
+      id: 'b1',
+      name: 'Besi Beton 10mm',
+      unit: 'BTG',
+      defaultPrice: '114000',
+      tierPrices: { '5': '110000', '10': '106000', '20': '101000', '40': '95000' },
+    },
+  ];
+  const staleItem = {
+    id: 'row-stale',
+    name: 'Besi Beton 10mm',
+    unit: 'BTG',
+    qty: '10',
+    price: '114000',
+    tierPrices: { '40': '11400' },
+  };
+
+  const p40 = resolveItemPricing(staleItem, '40', catalog);
+  assert.equal(p40.sheetDisplayUnitPrice, 95000);
+  assert.equal(p40.sheetDisplayLineTotal, 950000);
+
+  const pTB = resolveItemPricing(staleItem, 'TB', catalog);
+  assert.equal(pTB.sheetDisplayUnitPrice, 95000);
+  assert.equal(pTB.sheetDisplayLineTotal, 950000);
+
+  const s40 = resolveInvoiceSummary({ items: [staleItem], priceCode: '40' }, catalog);
+  assert.equal(s40.showNormalRow, true);
+  assert.equal(s40.normalTotal, 1140000);
+  assert.equal(s40.grandTotal, 950000);
+
+  const sTB = resolveInvoiceSummary({ items: [staleItem], priceCode: 'TB' }, catalog);
+  assert.equal(sTB.showNormalRow, false);
+  assert.equal(sTB.grandTotal, 950000);
+});
+

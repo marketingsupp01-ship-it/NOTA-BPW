@@ -42,16 +42,49 @@ const PRICE_HEADER_PATTERNS = [
   'rp',
 ];
 
+const NON_SELLING_HEADER_PATTERNS = [
+  'diskon',
+  'disc',
+  'potongan',
+  'selisih',
+  'margin',
+  'hpp',
+  'modal',
+  'harga beli',
+  'harga pokok',
+  'pokok',
+  'qty',
+  'stok',
+  'berat',
+  'ongkir',
+  'persen',
+  '%',
+  'ppn',
+];
+
 function cellToString(val: unknown): string {
   if (val === null || val === undefined) return '';
   return String(val).trim();
 }
 
-function findHeaderColumn(headers: string[], patterns: string[]): number {
+function isNonSellingHeader(header: string): boolean {
+  const h = header.toLowerCase().trim();
+  if (!h) return false;
+  return NON_SELLING_HEADER_PATTERNS.some((p) => h.includes(p));
+}
+
+function findHeaderColumn(
+  headers: string[],
+  patterns: string[],
+  excludedIndices: Set<number> = new Set(),
+  skipNonSelling = false,
+): number {
   for (const pattern of patterns) {
     for (let i = 0; i < headers.length; i++) {
+      if (excludedIndices.has(i)) continue;
       const h = headers[i].toLowerCase().trim();
       if (!h) continue;
+      if (skipNonSelling && isNonSellingHeader(h)) continue;
       if (h === pattern || h.includes(pattern)) {
         return i;
       }
@@ -61,15 +94,47 @@ function findHeaderColumn(headers: string[], patterns: string[]): number {
 }
 
 function findExactTierColumn(headers: string[], tier: '5' | '10' | '20' | '40'): number {
-  const patterns = [`${tier}jt`, `${tier} jt`, `${tier}juta`, `${tier} juta`, tier];
+  const explicitJtRegex = new RegExp(
+    `(?:^|[^0-9])${tier}\\s*(?:jt|juta)(?:$|[^a-z0-9])`,
+    'i',
+  );
+  const cleanExactRegex = new RegExp(`^(?:harga|hrg|tier|diskon|disc)?\\s*${tier}$`, 'i');
+  const cleanTbRegex = /(?:^|[^a-z0-9])tb(?:$|[^a-z0-9])/i;
+  const disqualifierRegex = /selisih|potongan|margin|hpp|modal|qty|stok|persen|%/i;
+
+  let bestIdx = -1;
+  let bestScore = -1;
+
   for (let i = 0; i < headers.length; i++) {
     const h = headers[i].toLowerCase().trim();
-    if (!h) continue;
-    if (patterns.some((p) => h === p || h.includes(p))) {
-      return i;
+    if (!h || disqualifierRegex.test(h)) continue;
+
+    let matched = false;
+    let score = 0;
+
+    if (explicitJtRegex.test(h)) {
+      matched = true;
+      score = 20;
+    } else if (cleanExactRegex.test(h)) {
+      matched = true;
+      score = 15;
+    } else if (tier === '40' && cleanTbRegex.test(h) && !/\b(?:nama|toko|no)\b/i.test(h)) {
+      matched = true;
+      score = 14;
+    }
+
+    if (!matched) continue;
+
+    if (/\b(?:harga|hrg)\b/i.test(h)) score += 10;
+    if (!/\b(?:diskon|disc)\b/i.test(h)) score += 5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
     }
   }
-  return -1;
+
+  return bestIdx;
 }
 
 type SheetRole = 'satuan' | 'katalog' | '5' | '10' | '20' | '40' | 'generic';
@@ -80,10 +145,13 @@ export interface SheetClassification {
 }
 
 export function classifySheetInfo(sheetName: string): SheetClassification {
-  const normalized = sheetName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const rawLower = sheetName.toLowerCase().trim();
+  const normalized = rawLower.replace(/[^a-z0-9]/g, '');
   if (!normalized) return { role: 'generic', isPpnSheet: false };
-  const isPpnSheet = normalized.includes('ppn');
+  const isPpnSheet = /\bppn\b/i.test(rawLower) || normalized.includes('ppn');
+  const baseRaw = rawLower.replace(/\bppn\b/gi, ' ').replace(/ppn/gi, ' ').trim();
   const base = normalized.replace(/ppn/g, '');
+
   if (base.includes('satuan') || base === 'unit') {
     return { role: 'satuan', isPpnSheet };
   }
@@ -95,10 +163,18 @@ export function classifySheetInfo(sheetName: string): SheetClassification {
   ) {
     return { role: 'katalog', isPpnSheet };
   }
-  if (base === '5' || base === '5jt' || base === '5juta') return { role: '5', isPpnSheet };
-  if (base === '10' || base === '10jt' || base === '10juta') return { role: '10', isPpnSheet };
-  if (base === '20' || base === '20jt' || base === '20juta') return { role: '20', isPpnSheet };
-  if (base === '40' || base === '40jt' || base === '40juta') return { role: '40', isPpnSheet };
+  if (/(?:^|[^0-9])40(?:\s*(?:jt|juta))?(?:$|[^0-9])/.test(baseRaw) || /(?:^|[^a-z])tb(?:$|[^a-z])/.test(baseRaw)) {
+    return { role: '40', isPpnSheet };
+  }
+  if (/(?:^|[^0-9])20(?:\s*(?:jt|juta))?(?:$|[^0-9])/.test(baseRaw)) {
+    return { role: '20', isPpnSheet };
+  }
+  if (/(?:^|[^0-9])10(?:\s*(?:jt|juta))?(?:$|[^0-9])/.test(baseRaw)) {
+    return { role: '10', isPpnSheet };
+  }
+  if (/(?:^|[^0-9])5(?:\s*(?:jt|juta))?(?:$|[^0-9])/.test(baseRaw)) {
+    return { role: '5', isPpnSheet };
+  }
   return { role: 'generic', isPpnSheet };
 }
 
@@ -143,8 +219,10 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       hasNonPpnSource: boolean;
       defaultPrice?: string;
       tierPrices: TierPriceMap;
+      dedicatedTiers: Partial<Record<'5' | '10' | '20' | '40', boolean>>;
       ppnDefaultPrice?: string;
       ppnTierPrices: TierPriceMap;
+      dedicatedPpnTiers: Partial<Record<'5' | '10' | '20' | '40', boolean>>;
     }
   >();
 
@@ -167,28 +245,54 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     let col10 = -1;
     let col20 = -1;
     let col40 = -1;
+    let bestHeaderScore = 0;
+    let headerRowTexts: string[] = [];
 
     const scanLimit = Math.min(rows.length, 8);
     for (let r = 0; r < scanLimit; r++) {
       const row = Array.isArray(rows[r]) ? rows[r].map(cellToString) : [];
-      const foundName = findHeaderColumn(row, NAME_HEADER_PATTERNS);
-      const foundUnit = findHeaderColumn(row, UNIT_HEADER_PATTERNS);
-      const foundPrice = findHeaderColumn(row, PRICE_HEADER_PATTERNS);
+      const nonEmptyCols = row.filter((c) => c !== '').length;
+      if (nonEmptyCols === 0) continue;
+
       const f5 = findExactTierColumn(row, '5');
       const f10 = findExactTierColumn(row, '10');
       const f20 = findExactTierColumn(row, '20');
       const f40 = findExactTierColumn(row, '40');
+      const foundName = findHeaderColumn(row, NAME_HEADER_PATTERNS);
+      const unitExclude = new Set<number>([foundName, f5, f10, f20, f40].filter((x) => x >= 0));
+      const foundUnit = findHeaderColumn(row, UNIT_HEADER_PATTERNS, unitExclude);
+      const priceExclude = new Set<number>(
+        [foundName, foundUnit, f5, f10, f20, f40].filter((x) => x >= 0),
+      );
+      let foundPrice = findHeaderColumn(row, PRICE_HEADER_PATTERNS, priceExclude, true);
+      if (foundPrice === -1) {
+        foundPrice = findHeaderColumn(row, PRICE_HEADER_PATTERNS, priceExclude, false);
+      }
 
-      if (foundName !== -1 || foundUnit !== -1 || foundPrice !== -1 || f5 !== -1 || f10 !== -1) {
-        headerRowIndex = r;
-        nameCol = foundName !== -1 ? foundName : 0;
-        unitCol = foundUnit;
-        priceCol = foundPrice;
-        col5 = f5;
-        col10 = f10;
-        col20 = f20;
-        col40 = f40;
-        break;
+      const distinctMatchedCols = new Set(
+        [foundName, foundUnit, foundPrice, f5, f10, f20, f40].filter((x) => x >= 0),
+      ).size;
+
+      if (distinctMatchedCols > 0) {
+        // Prefer multi-column header rows and penalize 1-cell title banners above real tables
+        const score =
+          (nonEmptyCols >= 2 ? 10 : 0) +
+          distinctMatchedCols * 3 +
+          (foundName >= 0 ? 2 : 0) +
+          (foundPrice >= 0 || f5 >= 0 || f10 >= 0 || f20 >= 0 || f40 >= 0 ? 2 : 0);
+
+        if (score > bestHeaderScore) {
+          bestHeaderScore = score;
+          headerRowIndex = r;
+          nameCol = foundName !== -1 ? foundName : 0;
+          unitCol = foundUnit;
+          priceCol = foundPrice;
+          col5 = f5;
+          col10 = f10;
+          col20 = f20;
+          col40 = f40;
+          headerRowTexts = row;
+        }
       }
     }
 
@@ -230,7 +334,9 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           nameHasPpn,
           hasNonPpnSource: false,
           tierPrices: {},
+          dedicatedTiers: {},
           ppnTierPrices: {},
+          dedicatedPpnTiers: {},
         };
         productMap.set(key, entry);
       }
@@ -240,11 +346,21 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         entry.hasNonPpnSource = true;
       }
 
-      const assignTier = (tier: '5' | '10' | '20' | '40', val: string) => {
+      const isDedicatedTierSheet = role === '5' || role === '10' || role === '20' || role === '40';
+
+      const assignTier = (
+        tier: '5' | '10' | '20' | '40',
+        val: string,
+        fromDedicatedSheet = false,
+      ) => {
         if (targetAsPpnBucket) {
-          entry.ppnTierPrices[tier] = val;
-        } else {
+          if (fromDedicatedSheet || !entry.dedicatedPpnTiers[tier]) {
+            entry.ppnTierPrices[tier] = val;
+            if (fromDedicatedSheet) entry.dedicatedPpnTiers[tier] = true;
+          }
+        } else if (fromDedicatedSheet || !entry.dedicatedTiers[tier]) {
           entry.tierPrices[tier] = val;
+          if (fromDedicatedSheet) entry.dedicatedTiers[tier] = true;
         }
       };
 
@@ -279,7 +395,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           const priceFromUnitCol = parsePriceCell(rawUnit);
           if (priceFromUnitCol) {
             if (role === '5' || role === '10' || role === '20' || role === '40') {
-              assignTier(role, priceFromUnitCol);
+              assignTier(role, priceFromUnitCol, true);
             } else {
               assignDefault(priceFromUnitCol, role === 'katalog');
             }
@@ -289,46 +405,67 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         }
       }
 
-      // Extract single-sheet multi-tier columns if present
+      // Extract single-sheet or explicit multi-tier columns if present
       if (col5 >= 0) {
         const p5 = parsePriceCell(row[col5]);
-        if (p5) assignTier('5', p5);
+        if (p5) assignTier('5', p5, role === '5');
       }
       if (col10 >= 0) {
         const p10 = parsePriceCell(row[col10]);
-        if (p10) assignTier('10', p10);
+        if (p10) assignTier('10', p10, role === '10');
       }
       if (col20 >= 0) {
         const p20 = parsePriceCell(row[col20]);
-        if (p20) assignTier('20', p20);
+        if (p20) assignTier('20', p20, role === '20');
       }
       if (col40 >= 0) {
         const p40 = parsePriceCell(row[col40]);
-        if (p40) assignTier('40', p40);
+        if (p40) assignTier('40', p40, role === '40');
       }
 
-      // Determine primary price column for this row (only inspect columns after nameCol so row numbers aren't misread as prices)
-      let effectivePriceCol = priceCol;
-      if (effectivePriceCol < 0 && role !== 'satuan') {
-        effectivePriceCol = row.findIndex(
-          (cell, idx) =>
-            idx > nameCol &&
-            idx !== unitCol &&
-            idx !== col5 &&
-            idx !== col10 &&
-            idx !== col20 &&
-            idx !== col40 &&
-            Boolean(parsePriceCell(cell)),
-        );
-      }
+      const roleExplicitTierCol =
+        role === '5'
+          ? col5
+          : role === '10'
+            ? col10
+            : role === '20'
+              ? col20
+              : role === '40'
+                ? col40
+                : -1;
 
-      if (effectivePriceCol >= 0 && row[effectivePriceCol] !== undefined) {
-        const p = parsePriceCell(row[effectivePriceCol]);
-        if (p) {
-          if (role === '5' || role === '10' || role === '20' || role === '40') {
-            assignTier(role, p);
-          } else {
-            assignDefault(p, role === 'katalog');
+      // Skip primary price extraction if a dedicated tier sheet already found its exact tier column
+      if (!(isDedicatedTierSheet && roleExplicitTierCol >= 0)) {
+        // Determine primary price column for this row (only inspect columns after nameCol so row numbers aren't misread as prices)
+        let effectivePriceCol = priceCol;
+        if (effectivePriceCol < 0 && role !== 'satuan') {
+          effectivePriceCol = row.findIndex((cell, idx) => {
+            if (
+              idx <= nameCol ||
+              idx === unitCol ||
+              idx === col5 ||
+              idx === col10 ||
+              idx === col20 ||
+              idx === col40
+            ) {
+              return false;
+            }
+            const headerLabel = headerRowTexts[idx] ?? '';
+            if (headerLabel && isNonSellingHeader(headerLabel)) {
+              return false;
+            }
+            return Boolean(parsePriceCell(cell));
+          });
+        }
+
+        if (effectivePriceCol >= 0 && row[effectivePriceCol] !== undefined) {
+          const p = parsePriceCell(row[effectivePriceCol]);
+          if (p) {
+            if (role === '5' || role === '10' || role === '20' || role === '40') {
+              assignTier(role, p, true);
+            } else {
+              assignDefault(p, role === 'katalog');
+            }
           }
         }
       }

@@ -361,10 +361,19 @@ export function parseNumericInput(raw: string | number): number {
   const trimmed = raw.trim();
   if (!trimmed) return 0;
 
-  const cleaned = trimmed.replace(/rp/gi, '').replace(/\s+/g, '');
+  const cleaned = trimmed
+    .replace(/rp/gi, '')
+    .replace(/\s+/g, '')
+    .replace(/[.,]-+$/g, '');
 
   if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
     const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  }
+
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(cleaned)) {
+    const normalized = cleaned.replace(/,/g, '');
     const parsed = Number(normalized);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   }
@@ -644,8 +653,8 @@ export function resolveItemPricing(
   const mergedTierPrices = isManual
     ? {}
     : {
-        ...(catalogMatch?.tierPrices ?? {}),
         ...(item.tierPrices ?? {}),
+        ...(catalogMatch?.tierPrices ?? {}),
       };
 
   const tierKey: '5' | '10' | '20' | '40' | null =
