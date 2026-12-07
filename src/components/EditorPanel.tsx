@@ -108,6 +108,7 @@ export function EditorPanel({
   const recipientDetailsRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const qtyInputRef = useRef<HTMLInputElement>(null);
+  const suggestionListRef = useRef<HTMLDivElement>(null);
   const blurTimeoutRef = useRef<number | null>(null);
 
   const clearBlurTimeout = () => {
@@ -338,6 +339,22 @@ export function EditorPanel({
       ? searchCatalogProducts(modeCatalog, draft.name, { includeUnit: true, limit: 25 })
       : [];
   const showSuggestions = isDropdownOpen && matchingProducts.length > 0;
+
+  useEffect(() => {
+    if (!showSuggestions || highlightedIndex < 0) return;
+    const listEl = suggestionListRef.current;
+    if (!listEl) return;
+    const activeEl = listEl.children[highlightedIndex] as HTMLElement | undefined;
+    if (!activeEl) return;
+
+    const listRect = listEl.getBoundingClientRect();
+    const itemRect = activeEl.getBoundingClientRect();
+    if (itemRect.top < listRect.top) {
+      listEl.scrollTop -= listRect.top - itemRect.top;
+    } else if (itemRect.bottom > listRect.bottom) {
+      listEl.scrollTop += itemRect.bottom - listRect.bottom;
+    }
+  }, [highlightedIndex, showSuggestions]);
   const draftCatalogMatch = findCatalogMatch(draft.name, modeCatalog);
   const displayedDraftPrice = draft.price;
   const draftResolved = resolveItemPricing(
@@ -836,6 +853,15 @@ export function EditorPanel({
                 id="entry-item-name"
                 type="text"
                 autoComplete="off"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={showSuggestions}
+                aria-controls="catalog-suggestion-listbox"
+                aria-activedescendant={
+                  showSuggestions && highlightedIndex >= 0
+                    ? `catalog-option-${highlightedIndex}`
+                    : undefined
+                }
                 value={draft.name}
                 onFocus={() => {
                   clearBlurTimeout();
@@ -851,11 +877,16 @@ export function EditorPanel({
                 }}
                 onChange={(e) => handleDraftNameChange(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown' && showSuggestions) {
+                  if (e.key === 'ArrowDown' && matchingProducts.length > 0) {
                     e.preventDefault();
-                    setHighlightedIndex((prev) =>
-                      prev < matchingProducts.length - 1 ? prev + 1 : 0,
-                    );
+                    if (!isDropdownOpen) {
+                      setIsDropdownOpen(true);
+                      setHighlightedIndex(0);
+                    } else {
+                      setHighlightedIndex((prev) =>
+                        prev < matchingProducts.length - 1 ? prev + 1 : 0,
+                      );
+                    }
                     return;
                   }
                   if (e.key === 'ArrowUp' && showSuggestions) {
@@ -897,6 +928,8 @@ export function EditorPanel({
 
               {showSuggestions && (
                 <div
+                  ref={suggestionListRef}
+                  id="catalog-suggestion-listbox"
                   role="listbox"
                   aria-label="Pilihan barang dari database"
                   className="absolute left-0 right-0 top-full mt-1 z-30 max-h-60 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-lg divide-y divide-slate-100"
@@ -904,6 +937,7 @@ export function EditorPanel({
                   {matchingProducts.map((product, pIdx) => (
                     <button
                       key={product.id}
+                      id={`catalog-option-${pIdx}`}
                       type="button"
                       role="option"
                       aria-selected={highlightedIndex === pIdx || draft.name === product.name}
@@ -912,7 +946,9 @@ export function EditorPanel({
                         handleSelectCatalogProduct(product, true);
                       }}
                       className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer ${
-                        highlightedIndex === pIdx ? 'bg-slate-100' : 'hover:bg-slate-50'
+                        highlightedIndex === pIdx
+                          ? 'bg-slate-200/80 ring-1 ring-inset ring-slate-300'
+                          : 'hover:bg-slate-50'
                       }`}
                     >
                       <span className="text-xs font-medium text-slate-900 truncate">

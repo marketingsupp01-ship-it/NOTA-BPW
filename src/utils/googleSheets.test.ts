@@ -134,3 +134,28 @@ test('formatGoogleSheetsApiErrorMessage explains how to convert Drive .xlsx Offi
   assert.match(formatGoogleSheetsApiErrorMessage(403), /izin akses/i);
   assert.match(formatGoogleSheetsApiErrorMessage(404), /tidak ditemukan/i);
 });
+
+test('mapBatchGetResponseToCatalog skips hidden/filtered rows in Google Sheets', () => {
+  const result = mapBatchGetResponseToCatalog(
+    'sheet-id-1234567890',
+    'Database Harga Toko Bangunan',
+    ['database'],
+    [
+      {
+        values: [
+          ['NAMA BARANG', 'SATUAN', 'HARGA'],
+          ['BESI BETON ULIR 13 MM X 12M SNI TS280', 'BTG', 108000],
+          ['BESI BETON ULIR 13 MM X 12M SNI TS420', 'BTG', 112000],
+          ['BESI BETON ULIR 13 MM X 12M SNI', 'BTG', 109000],
+        ],
+      },
+    ],
+    [new Set([1])],
+  );
+
+  assert.deepEqual(
+    result.importResult.products.map((p) => p.name),
+    ['BESI BETON ULIR 13 MM X 12M SNI TS420', 'BESI BETON ULIR 13 MM X 12M SNI'],
+  );
+});
+

@@ -157,13 +157,22 @@ function loadHistoryRecords(): SavedInvoiceRecord[] {
   }
 }
 
+function hasCatalogProductPrice(item: CatalogProduct): boolean {
+  return (
+    Boolean(item.defaultPrice) ||
+    Boolean(item.tierPrices && Object.values(item.tierPrices).some(Boolean)) ||
+    Boolean(item.ppnDefaultPrice) ||
+    Boolean(item.ppnTierPrices && Object.values(item.ppnTierPrices).some(Boolean))
+  );
+}
+
 function loadCatalogProducts(): CatalogProduct[] {
   try {
     const raw = localStorage.getItem(CATALOG_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed
+    const normalized: CatalogProduct[] = parsed
       .filter((item) => item && typeof item.name === 'string' && item.name.trim())
       .map((item) => ({
         id: String(item.id || `cat-${Math.random().toString(36).slice(2, 8)}`),
@@ -177,6 +186,10 @@ function loadCatalogProducts(): CatalogProduct[] {
           ? { ppnTierPrices: item.ppnTierPrices }
           : {}),
       }));
+    if (normalized.some(hasCatalogProductPrice)) {
+      return normalized.filter(hasCatalogProductPrice);
+    }
+    return normalized;
   } catch {
     return [];
   }

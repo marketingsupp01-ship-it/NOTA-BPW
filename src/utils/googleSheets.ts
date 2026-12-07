@@ -103,18 +103,28 @@ export interface SheetValueRangeInput {
 
 /**
  * Maps a Google Sheets values:batchGet payload into parsed catalog products
- * by reusing the multi-sheet workbook parser (satuan, katalog, 5jt, 10jt, 20jt, 40jt).
+ * by reusing the multi-sheet workbook parser (satuan, katalog, 5jt, 10jt, 20jt, 40jt),
+ * optionally skipping hidden/filtered row indices per sheet.
  */
 export function mapBatchGetResponseToCatalog(
   spreadsheetId: string,
   spreadsheetTitle: string,
   sheetNames: string[],
   valueRanges: SheetValueRangeInput[],
+  hiddenRowsBySheet: Array<Set<number> | undefined> = [],
 ): GoogleSheetSyncResult {
-  const sheets = sheetNames.map((sheetName, idx) => ({
-    sheetName,
-    rows: Array.isArray(valueRanges[idx]?.values) ? valueRanges[idx].values! : [],
-  }));
+  const sheets = sheetNames.map((sheetName, idx) => {
+    const rawRows = Array.isArray(valueRanges[idx]?.values) ? valueRanges[idx].values! : [];
+    const hiddenSet = hiddenRowsBySheet[idx];
+    const rows =
+      hiddenSet && hiddenSet.size > 0
+        ? rawRows.map((row, rowIdx) => (hiddenSet.has(rowIdx) ? [] : row))
+        : rawRows;
+    return {
+      sheetName,
+      rows,
+    };
+  });
   return {
     spreadsheetId,
     spreadsheetTitle,
@@ -124,7 +134,13 @@ export function mapBatchGetResponseToCatalog(
 
 interface SpreadsheetMetadataResponse {
   properties?: { title?: string };
-  sheets?: Array<{ properties?: { title?: string } }>;
+  sheets?: Array<{
+    properties?: { title?: string; hidden?: boolean };
+    data?: Array<{
+      startRow?: number;
+      rowMetadata?: Array<{ hiddenByUser?: boolean; hiddenByFilter?: boolean }>;
+    }>;
+  }>;
   error?: { message?: string; code?: number };
 }
 
@@ -144,16 +160,30 @@ export async function fetchCatalogFromGoogleSheet(
     );
   }
 
-  const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+  const baseMetaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
     spreadsheetId,
-  )}?fields=properties.title,sheets.properties.title`;
+  )}`;
+  const metaWithVisibilityUrl = `${baseMetaUrl}?includeGridData=true&fields=properties.title,sheets(properties(title,hidden),data(startRow,rowMetadata(hiddenByUser,hiddenByFilter)))`;
 
-  const metaRes = await fetch(metaUrl, {
+  let metaRes = await fetch(metaWithVisibilityUrl, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
 
   if (metaRes.status === 401) {
     throw new GoogleSheetsAuthExpiredError();
+  }
+
+  // Fallback to lightweight metadata (with hidden-tab check) if grid metadata fails on non-auth errors
+  if (!metaRes.ok && metaRes.status !== 403 && metaRes.status !== 404) {
+    metaRes = await fetch(
+      `${baseMetaUrl}?fields=properties.title,sheets(properties(title,hidden))`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+    if (metaRes.status === 401) {
+      throw new GoogleSheetsAuthExpiredError();
+    }
   }
 
   const metaJson = (await metaRes.json()) as SpreadsheetMetadataResponse;
@@ -162,13 +192,27 @@ export async function fetchCatalogFromGoogleSheet(
   }
 
   const spreadsheetTitle = metaJson.properties?.title?.trim() || 'Google Spreadsheet';
-  const sheetNames = (metaJson.sheets ?? [])
-    .map((s) => s.properties?.title?.trim() ?? '')
-    .filter(Boolean);
+  const visibleSheets = (metaJson.sheets ?? []).filter(
+    (s) => Boolean(s.properties?.title?.trim()) && !s.properties?.hidden,
+  );
+  const sheetNames = visibleSheets.map((s) => s.properties!.title!.trim());
 
   if (sheetNames.length === 0) {
-    throw new Error('Spreadsheet tidak memiliki tab sheet yang dapat dibaca.');
+    throw new Error('Spreadsheet tidak memiliki tab sheet aktif yang dapat dibaca.');
   }
+
+  const hiddenRowsBySheet = visibleSheets.map((s) => {
+    const hiddenSet = new Set<number>();
+    for (const grid of s.data ?? []) {
+      const startRow = grid.startRow ?? 0;
+      (grid.rowMetadata ?? []).forEach((meta, offset) => {
+        if (meta?.hiddenByUser || meta?.hiddenByFilter) {
+          hiddenSet.add(startRow + offset);
+        }
+      });
+    }
+    return hiddenSet;
+  });
 
   const batchUrl = buildBatchGetUrl(spreadsheetId, sheetNames);
   const valuesRes = await fetch(batchUrl, {
@@ -189,5 +233,6 @@ export async function fetchCatalogFromGoogleSheet(
     spreadsheetTitle,
     sheetNames,
     valuesJson.valueRanges ?? [],
+    hiddenRowsBySheet,
   );
 }

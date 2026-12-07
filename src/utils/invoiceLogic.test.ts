@@ -824,3 +824,41 @@ test('resolveItemPricing and resolveInvoiceSummary use live catalog 40jt/TB pric
   assert.equal(sTB.grandTotal, 950000);
 });
 
+test('parseWorkbookSheets strictly matches active database/katalog items and excludes satuan-only, tier-only leftovers, and unpriced rows (e.g. TS280)', () => {
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'satuan',
+      rows: [
+        ['NAMA BARANG', 'SATUAN'],
+        ['BESI BETON ULIR 13 MM X 12M SNI TS280', 'BTG'],
+        ['BESI BETON ULIR 13 MM X 12M SNI TS420', 'BTG'],
+        ['BESI BETON ULIR 13 MM X 12M SNI', 'BTG'],
+      ],
+    },
+    {
+      sheetName: 'database',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['BESI BETON ULIR 13 MM X 12M SNI TS420', 112000],
+        ['BESI BETON ULIR 13 MM X 12M SNI', 109000],
+        ['ITEM KOSONG TANPA HARGA', ''],
+      ],
+    },
+    {
+      sheetName: '5jt',
+      rows: [
+        ['NAMA BARANG', 'HARGA'],
+        ['BESI BETON ULIR 13 MM X 12M SNI TS280', 105000],
+        ['BESI BETON ULIR 13 MM X 12M SNI TS420', 110000],
+      ],
+    },
+  ]);
+
+  assert.deepEqual(
+    parsed.products.map((p) => p.name),
+    ['BESI BETON ULIR 13 MM X 12M SNI TS420', 'BESI BETON ULIR 13 MM X 12M SNI'],
+  );
+  assert.equal(parsed.products[0].tierPrices?.['5'], '110000');
+});
+
+

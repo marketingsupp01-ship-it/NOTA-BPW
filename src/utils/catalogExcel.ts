@@ -159,7 +159,11 @@ export function classifySheetInfo(sheetName: string): SheetClassification {
     (isPpnSheet && (base === '' || base === 'harga')) ||
     base.includes('katalog') ||
     base.includes('catalog') ||
-    base === 'normal'
+    base === 'normal' ||
+    base === 'database' ||
+    base === 'master' ||
+    base === 'pricelist' ||
+    base === 'daftarharga'
   ) {
     return { role: 'katalog', isPpnSheet };
   }
@@ -217,6 +221,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       hasSatuanSheetUnit: boolean;
       nameHasPpn: boolean;
       hasNonPpnSource: boolean;
+      hasNonPpnKatalogPrice: boolean;
       defaultPrice?: string;
       tierPrices: TierPriceMap;
       dedicatedTiers: Partial<Record<'5' | '10' | '20' | '40', boolean>>;
@@ -229,6 +234,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
   let skippedRows = 0;
   let invalidUnitCount = 0;
   const detectedSheets: string[] = [];
+  let hasNonPpnKatalogWithPrices = false;
 
   for (const sheet of sheets) {
     const rows = sheet.rows;
@@ -333,6 +339,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           hasSatuanSheetUnit: false,
           nameHasPpn,
           hasNonPpnSource: false,
+          hasNonPpnKatalogPrice: false,
           tierPrices: {},
           dedicatedTiers: {},
           ppnTierPrices: {},
@@ -369,8 +376,14 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           if (overwrite || !entry.ppnDefaultPrice) {
             entry.ppnDefaultPrice = val;
           }
-        } else if (overwrite || !entry.defaultPrice) {
-          entry.defaultPrice = val;
+        } else {
+          if (overwrite || !entry.defaultPrice) {
+            entry.defaultPrice = val;
+          }
+          if (role === 'katalog') {
+            entry.hasNonPpnKatalogPrice = true;
+            hasNonPpnKatalogWithPrices = true;
+          }
         }
       };
 
@@ -472,9 +485,28 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     }
   }
 
+  const entries = Array.from(productMap.values());
+  const workbookHasAnyPricedEntry = entries.some(
+    (entry) =>
+      Boolean(entry.defaultPrice) ||
+      Boolean(
+        entry.tierPrices['5'] ||
+          entry.tierPrices['10'] ||
+          entry.tierPrices['20'] ||
+          entry.tierPrices['40'],
+      ) ||
+      Boolean(entry.ppnDefaultPrice) ||
+      Boolean(
+        entry.ppnTierPrices['5'] ||
+          entry.ppnTierPrices['10'] ||
+          entry.ppnTierPrices['20'] ||
+          entry.ppnTierPrices['40'],
+      ),
+  );
+
   const products: CatalogProduct[] = [];
   let idx = 0;
-  for (const entry of productMap.values()) {
+  for (const entry of entries) {
     const hasTier =
       entry.tierPrices['5'] || entry.tierPrices['10'] || entry.tierPrices['20'] || entry.tierPrices['40'];
     const hasPpnTier =
@@ -482,6 +514,15 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       entry.ppnTierPrices['10'] ||
       entry.ppnTierPrices['20'] ||
       entry.ppnTierPrices['40'];
+    const hasAnyPrice = Boolean(
+      entry.defaultPrice || hasTier || entry.ppnDefaultPrice || hasPpnTier,
+    );
+
+    // Exclude rows that only appeared in 'satuan' or have no selling price in the workbook
+    if (workbookHasAnyPricedEntry && !hasAnyPrice) {
+      continue;
+    }
+
     const onlyPpnSource =
       !entry.hasNonPpnSource &&
       !entry.defaultPrice &&
@@ -498,6 +539,22 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         isPpn: true,
       });
     } else {
+      // If the workbook has a non-PPN 'katalog'/'database' sheet with priced items,
+      // omit leftover non-PPN rows from secondary tabs (e.g. satuan/tier tabs) missing from katalog.
+      if (hasNonPpnKatalogWithPrices && !entry.hasNonPpnKatalogPrice && !entry.nameHasPpn) {
+        if (entry.ppnDefaultPrice || hasPpnTier) {
+          products.push({
+            id: `cat-${Date.now()}-${idx++}-${Math.random().toString(36).slice(2, 6)}`,
+            name: entry.name,
+            unit: entry.unit ?? 'PCS',
+            defaultPrice: entry.ppnDefaultPrice,
+            tierPrices: hasPpnTier ? entry.ppnTierPrices : undefined,
+            isPpn: true,
+          });
+        }
+        continue;
+      }
+
       products.push({
         id: `cat-${Date.now()}-${idx++}-${Math.random().toString(36).slice(2, 6)}`,
         name: entry.name,
@@ -520,12 +577,18 @@ export function parseCatalogRows(rows: unknown[][], sheetName = 'katalog'): Cata
 
 export async function parseExcelFileToCatalog(file: File): Promise<CatalogImportResult> {
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const sheets: ParsedSheetInput[] = workbook.SheetNames.map((sheetName) => {
+  const workbook = XLSX.read(buffer, { type: 'array', cellStyles: true });
+  const sheets: ParsedSheetInput[] = workbook.SheetNames.map((sheetName, sheetIdx) => {
+    const isHiddenSheet = Boolean(workbook.Workbook?.Sheets?.[sheetIdx]?.Hidden);
+    if (isHiddenSheet) return null;
     const sheet = workbook.Sheets[sheetName];
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+    const rowMeta = sheet['!rows'] as Array<{ hidden?: boolean } | undefined> | undefined;
+    const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+    const rows = rowMeta
+      ? rawRows.map((row, rowIdx) => (rowMeta[rowIdx]?.hidden ? [] : row))
+      : rawRows;
     return { sheetName, rows };
-  });
+  }).filter((s): s is ParsedSheetInput => s !== null);
   return parseWorkbookSheets(sheets);
 }
 
