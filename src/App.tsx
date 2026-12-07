@@ -18,6 +18,7 @@ import {
   googleSignInForSheets,
   googleSignOut,
   initGoogleAuth,
+  refreshSheetsAccessTokenSilently,
 } from './utils/googleAuth';
 import {
   GoogleSheetsAuthExpiredError,
@@ -209,9 +210,11 @@ function loadGoogleSheetConfig(): GoogleSheetLinkConfig {
     const raw = localStorage.getItem(GSHEET_CONFIG_STORAGE_KEY);
     if (!raw) return DEFAULT_SHEET_CONFIG;
     const parsed = JSON.parse(raw) as Partial<GoogleSheetLinkConfig>;
+    const spreadsheetInput = String(parsed.spreadsheetInput ?? '');
+    const extractedId = extractSpreadsheetId(spreadsheetInput) ?? '';
     return {
-      spreadsheetInput: String(parsed.spreadsheetInput ?? ''),
-      spreadsheetId: String(parsed.spreadsheetId ?? ''),
+      spreadsheetInput,
+      spreadsheetId: String(parsed.spreadsheetId || extractedId),
       spreadsheetTitle: String(parsed.spreadsheetTitle ?? ''),
       autoSync: parsed.autoSync !== false,
       lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
@@ -610,25 +613,31 @@ export default function App() {
       let accessToken = getInMemoryAccessToken();
       if (!accessToken) {
         if (silent) {
-          setHasSheetsAccessToken(false);
-          return;
-        }
-        setIsSigningInGoogle(true);
-        setSheetStatus(null);
-        try {
-          const authRes = await googleSignInForSheets(googleUserEmail);
-          accessToken = authRes.accessToken;
-          setIsGoogleSignedIn(true);
-          setHasSheetsAccessToken(true);
-          setGoogleUserEmail(authRes.user.email ?? authRes.user.displayName ?? 'Akun Google');
-        } catch (err) {
-          setSheetStatus({
-            type: 'error',
-            text: formatGoogleAuthErrorMessage(err),
-          });
-          return;
-        } finally {
-          setIsSigningInGoogle(false);
+          accessToken = await refreshSheetsAccessTokenSilently(googleUserEmail);
+          if (accessToken) {
+            setHasSheetsAccessToken(true);
+          } else {
+            setHasSheetsAccessToken(false);
+            return;
+          }
+        } else {
+          setIsSigningInGoogle(true);
+          setSheetStatus(null);
+          try {
+            const authRes = await googleSignInForSheets(googleUserEmail);
+            accessToken = authRes.accessToken;
+            setIsGoogleSignedIn(true);
+            setHasSheetsAccessToken(true);
+            setGoogleUserEmail(authRes.user.email ?? authRes.user.displayName ?? 'Akun Google');
+          } catch (err) {
+            setSheetStatus({
+              type: 'error',
+              text: formatGoogleAuthErrorMessage(err),
+            });
+            return;
+          } finally {
+            setIsSigningInGoogle(false);
+          }
         }
       }
 
@@ -637,7 +646,24 @@ export default function App() {
       if (!silent) setSheetStatus(null);
 
       try {
-        const result = await fetchCatalogFromGoogleSheet(targetInput, accessToken);
+        let result;
+        try {
+          result = await fetchCatalogFromGoogleSheet(targetInput, accessToken);
+        } catch (firstErr) {
+          if (firstErr instanceof GoogleSheetsAuthExpiredError) {
+            clearInMemoryAccessToken();
+            const renewedToken = await refreshSheetsAccessTokenSilently(googleUserEmail);
+            if (renewedToken) {
+              setHasSheetsAccessToken(true);
+              result = await fetchCatalogFromGoogleSheet(targetInput, renewedToken);
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
+
         const nextProducts = result.importResult.products;
         if (nextProducts.length === 0) {
           if (!silent) {
@@ -695,20 +721,71 @@ export default function App() {
     [googleUserEmail, handleReplaceCatalog, sheetConfig.spreadsheetId, sheetConfig.spreadsheetInput],
   );
 
-  // Automatic background sync (every 30s + when returning to browser tab) while token is active
+  // Silently recover Sheets OAuth access token after reload/expiry when user is signed in
+  useEffect(() => {
+    if (
+      !isGoogleSignedIn ||
+      hasSheetsAccessToken ||
+      !sheetConfig.autoSync ||
+      !sheetConfig.spreadsheetId
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    let lastAttemptAt = 0;
+
+    const trySilentRestore = () => {
+      const now = Date.now();
+      if (now - lastAttemptAt < 20_000) return;
+      lastAttemptAt = now;
+      void refreshSheetsAccessTokenSilently(googleUserEmail).then((token) => {
+        if (!cancelled && token) {
+          setHasSheetsAccessToken(true);
+        }
+      });
+    };
+
+    trySilentRestore();
+
+    const handleVisibleOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        trySilentRestore();
+      }
+    };
+
+    window.addEventListener('focus', trySilentRestore);
+    document.addEventListener('visibilitychange', handleVisibleOrFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', trySilentRestore);
+      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
+    };
+  }, [
+    googleUserEmail,
+    hasSheetsAccessToken,
+    isGoogleSignedIn,
+    sheetConfig.autoSync,
+    sheetConfig.spreadsheetId,
+  ]);
+
+  // Automatic background sync (immediately on ready, every 15s + when returning to browser tab)
   useEffect(() => {
     if (!hasSheetsAccessToken || !sheetConfig.autoSync || !sheetConfig.spreadsheetId) return;
 
     const triggerAutoSync = () => {
       const now = Date.now();
-      if (now - lastAutoSyncAttemptRef.current < 10_000) return;
+      if (now - lastAutoSyncAttemptRef.current < 2_000) return;
       lastAutoSyncAttemptRef.current = now;
       void syncGoogleSheet(sheetConfig.spreadsheetId, true);
     };
 
+    triggerAutoSync();
+
     const interval = window.setInterval(() => {
+      lastAutoSyncAttemptRef.current = Date.now();
       void syncGoogleSheet(sheetConfig.spreadsheetId, true);
-    }, 30_000);
+    }, 15_000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -756,7 +833,20 @@ export default function App() {
   };
 
   const handleUpdateSheetConfig = (patch: Partial<GoogleSheetLinkConfig>) => {
-    setSheetConfig((prev) => ({ ...prev, ...patch }));
+    setSheetConfig((prev) => {
+      const next = { ...prev, ...patch };
+      if (typeof patch.spreadsheetInput === 'string') {
+        const extracted = extractSpreadsheetId(patch.spreadsheetInput);
+        if (extracted) {
+          next.spreadsheetId = extracted;
+        } else if (!patch.spreadsheetInput.trim()) {
+          next.spreadsheetId = '';
+          next.spreadsheetTitle = '';
+          next.lastSyncedAt = null;
+        }
+      }
+      return next;
+    });
   };
 
   const handleDisconnectSheet = () => {

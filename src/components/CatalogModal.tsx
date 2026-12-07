@@ -326,8 +326,8 @@ export function CatalogModal({
                       className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
                     />
                     <span>
-                      Perbarui otomatis tiap 30 detik &amp; saat kembali ke tab ini
-                      {!hasActiveSyncToken && ' (klik Sinkronkan Sekarang setelah refresh)'}
+                      Perbarui otomatis tiap 15 detik, saat dibuka &amp; saat kembali ke tab ini
+                      {!hasActiveSyncToken && ' (klik Aktifkan Auto-Sync bila belum berjalan)'}
                     </span>
                   </label>
 
