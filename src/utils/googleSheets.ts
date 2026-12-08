@@ -1,4 +1,8 @@
-import { parseWorkbookSheets, type CatalogImportResult } from './catalogExcel';
+import {
+  parseExcelArrayBufferToCatalog,
+  parseWorkbookSheets,
+  type CatalogImportResult,
+} from './catalogExcel';
 
 export interface GoogleSheetLinkConfig {
   spreadsheetInput: string;
@@ -18,6 +22,15 @@ export class GoogleSheetsAuthExpiredError extends Error {
   constructor(message = 'Sesi izin Google Sheets berakhir. Silakan Sign in with Google ulang.') {
     super(message);
     this.name = 'GoogleSheetsAuthExpiredError';
+  }
+}
+
+export class PublicSheetPrivateError extends Error {
+  constructor(
+    message = 'Spreadsheet masih bersifat privat. Klik Aktifkan Auto-Sync atau ubah akses Google Sheets ke "Siapa saja yang memiliki link dapat melihat".',
+  ) {
+    super(message);
+    this.name = 'PublicSheetPrivateError';
   }
 }
 
@@ -235,4 +248,50 @@ export async function fetchCatalogFromGoogleSheet(
     valuesJson.valueRanges ?? [],
     hiddenRowsBySheet,
   );
+}
+
+export async function fetchCatalogFromPublicGoogleSheet(
+  spreadsheetInput: string,
+): Promise<GoogleSheetSyncResult> {
+  const spreadsheetId = extractSpreadsheetId(spreadsheetInput);
+  if (!spreadsheetId) {
+    throw new Error(
+      'Link atau ID Google Spreadsheet tidak valid. Tempel link lengkap dari Google Sheets.',
+    );
+  }
+
+  const res = await fetch(`/api/sheets/public-export?id=${encodeURIComponent(spreadsheetId)}`, {
+    cache: 'no-store',
+  });
+
+  if (!res.ok) {
+    let payload: { error?: string; message?: string } | null = null;
+    try {
+      payload = (await res.json()) as { error?: string; message?: string };
+    } catch {
+      payload = null;
+    }
+
+    if (res.status === 403 || payload?.error === 'PRIVATE_SHEET') {
+      throw new PublicSheetPrivateError(payload?.message);
+    }
+    throw new Error(payload?.message || 'Gagal membaca Google Spreadsheet publik.');
+  }
+
+  const encodedTitle = res.headers.get('X-Spreadsheet-Title');
+  let spreadsheetTitle = 'Google Spreadsheet';
+  if (encodedTitle) {
+    try {
+      spreadsheetTitle = decodeURIComponent(encodedTitle).trim() || spreadsheetTitle;
+    } catch {
+      spreadsheetTitle = encodedTitle.trim() || spreadsheetTitle;
+    }
+  }
+
+  const buffer = await res.arrayBuffer();
+  return {
+    spreadsheetId,
+    spreadsheetTitle,
+    importResult: parseExcelArrayBufferToCatalog(buffer),
+  };
 }

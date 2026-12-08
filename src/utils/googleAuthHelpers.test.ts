@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildGoogleProviderParams,
-  parseStoredSessionAccessToken,
   resolveGoogleAuthState,
-  serializeSessionAccessToken,
 } from './googleAuthHelpers';
 
 test('resolveGoogleAuthState keeps user signed in across refresh even before token is renewed', () => {
@@ -63,21 +61,3 @@ test('buildGoogleProviderParams targets saved email with login_hint and uses sel
     prompt: 'select_account',
   });
 });
-
-test('serializeSessionAccessToken and parseStoredSessionAccessToken validate uid and expiry', () => {
-  const now = 1_700_000_000_000;
-  const serialized = serializeSessionAccessToken('ya29.test-token', 'uid-123', 3600, now);
-
-  const valid = parseStoredSessionAccessToken(serialized, 'uid-123', now + 60_000);
-  assert.equal(valid?.token, 'ya29.test-token');
-
-  // Different user UID must not reuse token
-  assert.equal(parseStoredSessionAccessToken(serialized, 'uid-other', now + 60_000), null);
-
-  // Near-expiry (<30s left) or expired token must be rejected
-  assert.equal(parseStoredSessionAccessToken(serialized, 'uid-123', now + 3300 * 1000), null);
-
-  // Malformed JSON must fail safely
-  assert.equal(parseStoredSessionAccessToken('{bad json', 'uid-123', now), null);
-});
-

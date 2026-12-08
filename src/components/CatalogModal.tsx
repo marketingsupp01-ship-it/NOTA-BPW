@@ -284,82 +284,79 @@ export function CatalogModal({
               )}
             </div>
 
-            {isGoogleConnected && (
-              <div className="space-y-2 pt-1 border-t border-slate-100">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    onSyncSheetNow(sheetConfig.spreadsheetInput);
-                  }}
-                  className="flex flex-col sm:flex-row gap-2"
+            <div className="space-y-2 pt-1 border-t border-slate-100">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onSyncSheetNow(sheetConfig.spreadsheetInput);
+                }}
+                className="flex flex-col sm:flex-row gap-2"
+              >
+                <label htmlFor="gsheet-link-input" className="sr-only">
+                  Link atau ID Google Spreadsheet
+                </label>
+                <input
+                  id="gsheet-link-input"
+                  type="text"
+                  value={sheetConfig.spreadsheetInput}
+                  onChange={(e) => onUpdateSheetConfig({ spreadsheetInput: e.target.value })}
+                  placeholder="Tempel link Google Sheets (https://docs.google.com/spreadsheets/d/...)"
+                  className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                />
+                <button
+                  type="submit"
+                  disabled={isSyncingSheet || !sheetConfig.spreadsheetInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <label htmlFor="gsheet-link-input" className="sr-only">
-                    Link atau ID Google Spreadsheet
-                  </label>
-                  <input
-                    id="gsheet-link-input"
-                    type="text"
-                    value={sheetConfig.spreadsheetInput}
-                    onChange={(e) => onUpdateSheetConfig({ spreadsheetInput: e.target.value })}
-                    placeholder="Tempel link Google Sheets (https://docs.google.com/spreadsheets/d/...)"
-                    className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
                   />
-                  <button
-                    type="submit"
-                    disabled={isSyncingSheet || !sheetConfig.spreadsheetInput.trim()}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${isSyncingSheet ? 'animate-spin' : ''}`}
-                      aria-hidden="true"
-                    />
-                    {isSyncingSheet ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}
-                  </button>
-                </form>
+                  {isSyncingSheet ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}
+                </button>
+              </form>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={sheetConfig.autoSync}
-                      onChange={(e) => onUpdateSheetConfig({ autoSync: e.target.checked })}
-                      className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-                    />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={sheetConfig.autoSync}
+                    onChange={(e) => onUpdateSheetConfig({ autoSync: e.target.checked })}
+                    className="rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  />
+                  <span>
+                    Perbarui otomatis tiap 15 detik, saat dibuka &amp; saat kembali ke tab ini
+                  </span>
+                </label>
+
+                <div className="flex items-center gap-3">
+                  {sheetConfig.spreadsheetId && (
                     <span>
-                      Perbarui otomatis tiap 15 detik, saat dibuka &amp; saat kembali ke tab ini
-                      {!hasActiveSyncToken && ' (klik Aktifkan Auto-Sync bila belum berjalan)'}
+                      Sheet: <strong className="text-slate-800">{sheetConfig.spreadsheetTitle || sheetConfig.spreadsheetId}</strong>
+                      {sheetConfig.lastSyncedAt && (
+                        <>
+                          {' · '}
+                          {new Date(sheetConfig.lastSyncedAt).toLocaleTimeString('id-ID', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </>
+                      )}
                     </span>
-                  </label>
-
-                  <div className="flex items-center gap-3">
-                    {sheetConfig.spreadsheetId && (
-                      <span>
-                        Sheet: <strong className="text-slate-800">{sheetConfig.spreadsheetTitle || sheetConfig.spreadsheetId}</strong>
-                        {sheetConfig.lastSyncedAt && (
-                          <>
-                            {' · '}
-                            {new Date(sheetConfig.lastSyncedAt).toLocaleTimeString('id-ID', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                            })}
-                          </>
-                        )}
-                      </span>
-                    )}
-                    {sheetConfig.spreadsheetId && (
-                      <button
-                        type="button"
-                        onClick={onDisconnectSheet}
-                        className="text-red-600 hover:underline cursor-pointer"
-                      >
-                        Putus Link
-                      </button>
-                    )}
-                  </div>
+                  )}
+                  {sheetConfig.spreadsheetId && (
+                    <button
+                      type="button"
+                      onClick={onDisconnectSheet}
+                      className="text-red-600 hover:underline cursor-pointer"
+                    >
+                      Putus Link
+                    </button>
+                  )}
                 </div>
               </div>
-            )}
+            </div>
 
             {sheetStatus && (
               <p

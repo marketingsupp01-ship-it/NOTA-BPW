@@ -18,12 +18,13 @@ import {
   googleSignInForSheets,
   googleSignOut,
   initGoogleAuth,
-  refreshSheetsAccessTokenSilently,
 } from './utils/googleAuth';
 import {
   GoogleSheetsAuthExpiredError,
+  PublicSheetPrivateError,
   extractSpreadsheetId,
   fetchCatalogFromGoogleSheet,
+  fetchCatalogFromPublicGoogleSheet,
   formatGoogleAuthErrorMessage,
   type GoogleSheetLinkConfig,
 } from './utils/googleSheets';
@@ -240,6 +241,7 @@ export default function App() {
 
   const [isGoogleSignedIn, setIsGoogleSignedIn] = useState(false);
   const [hasSheetsAccessToken, setHasSheetsAccessToken] = useState(false);
+  const [privateSheetNeedsAuth, setPrivateSheetNeedsAuth] = useState(false);
   const [googleUserEmail, setGoogleUserEmail] = useState<string | null>(null);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [sheetConfig, setSheetConfig] = useState<GoogleSheetLinkConfig>(loadGoogleSheetConfig);
@@ -610,57 +612,64 @@ export default function App() {
       const targetInput = (overrideInput ?? sheetConfig.spreadsheetInput) || sheetConfig.spreadsheetId;
       if (!targetInput.trim() || isSyncingRef.current) return;
 
-      let accessToken = getInMemoryAccessToken();
-      if (!accessToken) {
-        if (silent) {
-          accessToken = await refreshSheetsAccessTokenSilently(googleUserEmail);
-          if (accessToken) {
-            setHasSheetsAccessToken(true);
-          } else {
-            setHasSheetsAccessToken(false);
-            return;
-          }
-        } else {
-          setIsSigningInGoogle(true);
-          setSheetStatus(null);
-          try {
-            const authRes = await googleSignInForSheets(googleUserEmail);
-            accessToken = authRes.accessToken;
-            setIsGoogleSignedIn(true);
-            setHasSheetsAccessToken(true);
-            setGoogleUserEmail(authRes.user.email ?? authRes.user.displayName ?? 'Akun Google');
-          } catch (err) {
-            setSheetStatus({
-              type: 'error',
-              text: formatGoogleAuthErrorMessage(err),
-            });
-            return;
-          } finally {
-            setIsSigningInGoogle(false);
-          }
-        }
-      }
-
       isSyncingRef.current = true;
       setIsSyncingSheet(true);
       if (!silent) setSheetStatus(null);
 
       try {
         let result;
-        try {
-          result = await fetchCatalogFromGoogleSheet(targetInput, accessToken);
-        } catch (firstErr) {
-          if (firstErr instanceof GoogleSheetsAuthExpiredError) {
-            clearInMemoryAccessToken();
-            const renewedToken = await refreshSheetsAccessTokenSilently(googleUserEmail);
-            if (renewedToken) {
-              setHasSheetsAccessToken(true);
-              result = await fetchCatalogFromGoogleSheet(targetInput, renewedToken);
+        let accessToken = getInMemoryAccessToken();
+
+        if (accessToken) {
+          try {
+            result = await fetchCatalogFromGoogleSheet(targetInput, accessToken);
+          } catch (firstErr) {
+            if (firstErr instanceof GoogleSheetsAuthExpiredError) {
+              clearInMemoryAccessToken();
+              setHasSheetsAccessToken(false);
+              accessToken = null;
             } else {
               throw firstErr;
             }
-          } else {
-            throw firstErr;
+          }
+        }
+
+        if (!result) {
+          try {
+            result = await fetchCatalogFromPublicGoogleSheet(targetInput);
+            setPrivateSheetNeedsAuth(false);
+          } catch (publicErr) {
+            if (publicErr instanceof PublicSheetPrivateError) {
+              if (silent) {
+                setPrivateSheetNeedsAuth(true);
+                setSheetStatus({
+                  type: 'error',
+                  text: publicErr.message,
+                });
+                return;
+              }
+
+              setIsSigningInGoogle(true);
+              try {
+                const authRes = await googleSignInForSheets(googleUserEmail);
+                accessToken = authRes.accessToken;
+                setIsGoogleSignedIn(true);
+                setHasSheetsAccessToken(true);
+                setPrivateSheetNeedsAuth(false);
+                setGoogleUserEmail(authRes.user.email ?? authRes.user.displayName ?? 'Akun Google');
+                result = await fetchCatalogFromGoogleSheet(targetInput, accessToken);
+              } catch (authErr) {
+                setSheetStatus({
+                  type: 'error',
+                  text: formatGoogleAuthErrorMessage(authErr),
+                });
+                return;
+              } finally {
+                setIsSigningInGoogle(false);
+              }
+            } else {
+              throw publicErr;
+            }
           }
         }
 
@@ -675,6 +684,7 @@ export default function App() {
           return;
         }
 
+        setPrivateSheetNeedsAuth(false);
         const changed = catalogSignature(catalogRef.current) !== catalogSignature(nextProducts);
         const nowIso = new Date().toISOString();
         setSheetConfig((prev) => ({
@@ -706,6 +716,7 @@ export default function App() {
         if (err instanceof GoogleSheetsAuthExpiredError) {
           clearInMemoryAccessToken();
           setHasSheetsAccessToken(false);
+          setPrivateSheetNeedsAuth(true);
         }
         if (!silent || err instanceof GoogleSheetsAuthExpiredError) {
           setSheetStatus({
@@ -721,57 +732,10 @@ export default function App() {
     [googleUserEmail, handleReplaceCatalog, sheetConfig.spreadsheetId, sheetConfig.spreadsheetInput],
   );
 
-  // Silently recover Sheets OAuth access token after reload/expiry when user is signed in
+  // Automatic background sync (runs immediately, every 15s + when returning to tab)
   useEffect(() => {
-    if (
-      !isGoogleSignedIn ||
-      hasSheetsAccessToken ||
-      !sheetConfig.autoSync ||
-      !sheetConfig.spreadsheetId
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    let lastAttemptAt = 0;
-
-    const trySilentRestore = () => {
-      const now = Date.now();
-      if (now - lastAttemptAt < 20_000) return;
-      lastAttemptAt = now;
-      void refreshSheetsAccessTokenSilently(googleUserEmail).then((token) => {
-        if (!cancelled && token) {
-          setHasSheetsAccessToken(true);
-        }
-      });
-    };
-
-    trySilentRestore();
-
-    const handleVisibleOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        trySilentRestore();
-      }
-    };
-
-    window.addEventListener('focus', trySilentRestore);
-    document.addEventListener('visibilitychange', handleVisibleOrFocus);
-    return () => {
-      cancelled = true;
-      window.removeEventListener('focus', trySilentRestore);
-      document.removeEventListener('visibilitychange', handleVisibleOrFocus);
-    };
-  }, [
-    googleUserEmail,
-    hasSheetsAccessToken,
-    isGoogleSignedIn,
-    sheetConfig.autoSync,
-    sheetConfig.spreadsheetId,
-  ]);
-
-  // Automatic background sync (immediately on ready, every 15s + when returning to browser tab)
-  useEffect(() => {
-    if (!hasSheetsAccessToken || !sheetConfig.autoSync || !sheetConfig.spreadsheetId) return;
+    if (!sheetConfig.autoSync || !sheetConfig.spreadsheetId) return;
+    if (!hasSheetsAccessToken && privateSheetNeedsAuth) return;
 
     const triggerAutoSync = () => {
       const now = Date.now();
@@ -780,7 +744,7 @@ export default function App() {
       void syncGoogleSheet(sheetConfig.spreadsheetId, true);
     };
 
-    triggerAutoSync();
+    const initialTimer = window.setTimeout(triggerAutoSync, 500);
 
     const interval = window.setInterval(() => {
       lastAutoSyncAttemptRef.current = Date.now();
@@ -796,11 +760,18 @@ export default function App() {
     window.addEventListener('focus', triggerAutoSync);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.clearTimeout(initialTimer);
       window.clearInterval(interval);
       window.removeEventListener('focus', triggerAutoSync);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [hasSheetsAccessToken, sheetConfig.autoSync, sheetConfig.spreadsheetId, syncGoogleSheet]);
+  }, [
+    hasSheetsAccessToken,
+    privateSheetNeedsAuth,
+    sheetConfig.autoSync,
+    sheetConfig.spreadsheetId,
+    syncGoogleSheet,
+  ]);
 
   const handleGoogleSignIn = async () => {
     setIsSigningInGoogle(true);
@@ -810,6 +781,7 @@ export default function App() {
       setGoogleUserEmail(res.user.email ?? res.user.displayName ?? 'Akun Google');
       setIsGoogleSignedIn(true);
       setHasSheetsAccessToken(true);
+      setPrivateSheetNeedsAuth(false);
       const savedTarget = sheetConfig.spreadsheetInput || sheetConfig.spreadsheetId;
       if (savedTarget && extractSpreadsheetId(savedTarget)) {
         await syncGoogleSheet(savedTarget, false);
@@ -833,6 +805,9 @@ export default function App() {
   };
 
   const handleUpdateSheetConfig = (patch: Partial<GoogleSheetLinkConfig>) => {
+    if (typeof patch.spreadsheetInput === 'string' || patch.autoSync) {
+      setPrivateSheetNeedsAuth(false);
+    }
     setSheetConfig((prev) => {
       const next = { ...prev, ...patch };
       if (typeof patch.spreadsheetInput === 'string') {
@@ -850,6 +825,7 @@ export default function App() {
   };
 
   const handleDisconnectSheet = () => {
+    setPrivateSheetNeedsAuth(false);
     setSheetConfig(DEFAULT_SHEET_CONFIG);
     setSheetStatus(null);
   };

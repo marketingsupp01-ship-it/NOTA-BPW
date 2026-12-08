@@ -575,8 +575,7 @@ export function parseCatalogRows(rows: unknown[][], sheetName = 'katalog'): Cata
   return parseWorkbookSheets([{ sheetName, rows }]);
 }
 
-export async function parseExcelFileToCatalog(file: File): Promise<CatalogImportResult> {
-  const buffer = await file.arrayBuffer();
+export function parseExcelArrayBufferToCatalog(buffer: ArrayBuffer): CatalogImportResult {
   const workbook = XLSX.read(buffer, { type: 'array', cellStyles: true });
   const sheets: ParsedSheetInput[] = workbook.SheetNames.map((sheetName, sheetIdx) => {
     const isHiddenSheet = Boolean(workbook.Workbook?.Sheets?.[sheetIdx]?.Hidden);
@@ -590,6 +589,11 @@ export async function parseExcelFileToCatalog(file: File): Promise<CatalogImport
     return { sheetName, rows };
   }).filter((s): s is ParsedSheetInput => s !== null);
   return parseWorkbookSheets(sheets);
+}
+
+export async function parseExcelFileToCatalog(file: File): Promise<CatalogImportResult> {
+  const buffer = await file.arrayBuffer();
+  return parseExcelArrayBufferToCatalog(buffer);
 }
 
 export function downloadCatalogTemplateXlsx(): void {
