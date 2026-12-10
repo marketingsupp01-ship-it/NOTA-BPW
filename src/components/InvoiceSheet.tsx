@@ -22,10 +22,8 @@ export const SHEET_HEIGHT_PX = 794; // 210mm at 96dpi (A4 Landscape height)
 
 export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProps) {
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
-  const { effectiveCode, showNormalRow, normalTotal, grandTotal } = resolveInvoiceSummary(
-    data,
-    catalog,
-  );
+  const { effectiveCode, showNormalRow, normalTotal, discountTotal, grandTotal } =
+    resolveInvoiceSummary(data, catalog);
   const recipientDisplay = buildRecipientDisplayText(data.recipientDetails, data.district ?? '');
 
   return (
@@ -219,20 +217,34 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
             </tbody>
 
             <tfoot>
-              {/* Normal Price Row: hidden when Kode is TB ("tidak tampil harga normal hanya ada total") */}
+              {/* Normal Price & Discount Rows: hidden when Kode is TB or no discount applies */}
               {showNormalRow && (
-                <tr className="h-[29px]" data-testid="sheet-normal-row">
-                  <td colSpan={4} className="border border-black px-2" />
-                  <td className="border border-black text-center font-semibold text-[15px] leading-none px-2 text-black">
-                    {data.subtotalLabel.trim() || 'HARGA NORMAL'}
-                  </td>
-                  <td className="border border-black px-2.5 text-[16px] text-black tabular-nums">
-                    <div className="flex items-center justify-between w-full">
-                      <span>Rp</span>
-                      <span>{formatRupiahNumber(normalTotal)}</span>
-                    </div>
-                  </td>
-                </tr>
+                <>
+                  <tr className="h-[29px]" data-testid="sheet-normal-row">
+                    <td colSpan={4} className="border border-black px-2" />
+                    <td className="border border-black text-center font-semibold text-[15px] leading-none px-2 text-black">
+                      {data.subtotalLabel.trim() || 'HARGA NORMAL'}
+                    </td>
+                    <td className="border border-black px-2.5 text-[16px] text-black tabular-nums">
+                      <div className="flex items-center justify-between w-full">
+                        <span>Rp</span>
+                        <span>{formatRupiahNumber(normalTotal)}</span>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr className="h-[29px]" data-testid="sheet-discount-row">
+                    <td colSpan={4} className="border border-black px-2" />
+                    <td className="border border-black text-center font-semibold text-[15px] leading-none px-2 text-black">
+                      DISKON
+                    </td>
+                    <td className="border border-black px-2.5 text-[16px] text-black tabular-nums">
+                      <div className="flex items-center justify-between w-full">
+                        <span>Rp</span>
+                        <span>{formatRupiahNumber(discountTotal)}</span>
+                      </div>
+                    </td>
+                  </tr>
+                </>
               )}
 
               {/* TOTAL Row */}

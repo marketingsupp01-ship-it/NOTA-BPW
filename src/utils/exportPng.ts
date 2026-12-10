@@ -59,10 +59,8 @@ export function renderInvoiceToCanvas(
 
   const fontFamily = '"Calibri", "Carlito", "Segoe UI", Arial, sans-serif';
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
-  const { effectiveCode, showNormalRow, normalTotal, grandTotal } = resolveInvoiceSummary(
-    data,
-    catalog,
-  );
+  const { effectiveCode, showNormalRow, normalTotal, discountTotal, grandTotal } =
+    resolveInvoiceSummary(data, catalog);
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
@@ -145,9 +143,10 @@ export function renderInvoiceToCanvas(
   // 2. Main Table Geometry
   const tableTop = 258;
   const headerRowH = 44;
-  const subtotalRowH = showNormalRow ? 40 : 0;
+  const normalRowH = showNormalRow ? 40 : 0;
+  const discountRowH = showNormalRow ? 40 : 0;
   const totalRowH = 42;
-  const minBodyH = showNormalRow ? 502 : 542;
+  const minBodyH = showNormalRow ? 462 : 542;
 
   ctx.font = `22px ${fontFamily}`;
   const lineH = 30;
@@ -164,7 +163,8 @@ export function renderInvoiceToCanvas(
 
   const bodyTop = tableTop + headerRowH;
   const footerSummaryTop = bodyTop + bodyH;
-  const totalTop = footerSummaryTop + subtotalRowH;
+  const discountTop = footerSummaryTop + normalRowH;
+  const totalTop = discountTop + discountRowH;
   const tableBottom = totalTop + totalRowH;
 
   ctx.strokeStyle = '#000000';
@@ -177,6 +177,8 @@ export function renderInvoiceToCanvas(
   ctx.moveTo(marginX, footerSummaryTop);
   ctx.lineTo(tableRight, footerSummaryTop);
   if (showNormalRow) {
+    ctx.moveTo(marginX, discountTop);
+    ctx.lineTo(tableRight, discountTop);
     ctx.moveTo(marginX, totalTop);
     ctx.lineTo(tableRight, totalTop);
   }
@@ -266,7 +268,7 @@ export function renderInvoiceToCanvas(
     curY += rowH;
   });
 
-  // Normal Price Row (hidden when TB)
+  // Normal Price & Discount Rows (hidden when TB)
   if (showNormalRow) {
     ctx.fillStyle = '#000000';
     ctx.font = `bold 21px ${fontFamily}`;
@@ -275,13 +277,22 @@ export function renderInvoiceToCanvas(
     ctx.fillText(
       data.subtotalLabel.trim() || 'HARGA NORMAL',
       colX[4] + colWidths[4] / 2,
-      footerSummaryTop + subtotalRowH / 2 + 1,
+      footerSummaryTop + normalRowH / 2 + 1,
     );
     ctx.font = `23px ${fontFamily}`;
     ctx.textAlign = 'left';
-    ctx.fillText('Rp', colX[5] + 12, footerSummaryTop + subtotalRowH / 2 + 1);
+    ctx.fillText('Rp', colX[5] + 12, footerSummaryTop + normalRowH / 2 + 1);
     ctx.textAlign = 'right';
-    ctx.fillText(formatRupiahNumber(normalTotal), tableRight - 14, footerSummaryTop + subtotalRowH / 2 + 1);
+    ctx.fillText(formatRupiahNumber(normalTotal), tableRight - 14, footerSummaryTop + normalRowH / 2 + 1);
+
+    ctx.font = `bold 21px ${fontFamily}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('DISKON', colX[4] + colWidths[4] / 2, discountTop + discountRowH / 2 + 1);
+    ctx.font = `23px ${fontFamily}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('Rp', colX[5] + 12, discountTop + discountRowH / 2 + 1);
+    ctx.textAlign = 'right';
+    ctx.fillText(formatRupiahNumber(discountTotal), tableRight - 14, discountTop + discountRowH / 2 + 1);
   }
 
   // Total Row

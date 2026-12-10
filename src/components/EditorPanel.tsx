@@ -803,12 +803,12 @@ export function EditorPanel({
                     : data.priceCode === 'AUTO'
                       ? summary.effectiveCode
                         ? summary.showNormalRow
-                          ? `Mode Otomatis: total normal Rp ${formatRupiahNumber(summary.normalTotal)} menyentuh tier ${summary.effectiveCode}jt. Harga item & TOTAL memakai potongan ${summary.effectiveCode}jt, dengan HARGA NORMAL di atas TOTAL.`
+                          ? `Mode Otomatis: total normal Rp ${formatRupiahNumber(summary.normalTotal)} menyentuh tier ${summary.effectiveCode}jt. Harga item & TOTAL memakai potongan ${summary.effectiveCode}jt, dengan HARGA NORMAL & DISKON Rp ${formatRupiahNumber(summary.discountTotal)} di atas TOTAL.`
                           : `Mode Otomatis: total Rp ${formatRupiahNumber(summary.grandTotal)} menyentuh batas ${summary.effectiveCode}jt (belum ada selisih harga diskon, sehingga baris HARGA NORMAL disembunyikan).`
                         : 'Mode Otomatis: tidak ada diskon (total < 5jt), hanya tampil TOTAL. Otomatis masuk diskon 5jt, 10jt, 20jt, 40jt saat total menyentuh batasnya.'
                       : data.priceCode
                         ? summary.showNormalRow
-                          ? `Kode ${data.priceCode}jt aktif: harga item & TOTAL memakai potongan sheet ${data.priceCode}jt, dengan HARGA NORMAL di atas TOTAL.`
+                          ? `Kode ${data.priceCode}jt aktif: harga item & TOTAL memakai potongan sheet ${data.priceCode}jt, dengan HARGA NORMAL & DISKON Rp ${formatRupiahNumber(summary.discountTotal)} di atas TOTAL.`
                           : `Kode ${data.priceCode}jt aktif: belum ada selisih harga diskon pada barang di nota, sehingga baris HARGA NORMAL disembunyikan.`
                         : 'Mode Normal: tidak ada diskon, baris HARGA NORMAL disembunyikan dan hanya tampil TOTAL.'}
                 </p>

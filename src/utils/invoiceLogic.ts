@@ -694,6 +694,7 @@ export interface ResolvedInvoiceSummary {
   effectiveCode: '' | '5' | '10' | '20' | '40' | 'TB';
   showNormalRow: boolean;
   normalTotal: number;
+  discountTotal: number;
   grandTotal: number;
 }
 
@@ -717,11 +718,13 @@ export function resolveInvoiceSummary(
     effectiveCode !== 'TB' &&
     normalTotal > 0 &&
     grandTotal < normalTotal;
+  const discountTotal = hasDiscount ? normalTotal - grandTotal : 0;
 
   return {
     effectiveCode,
     showNormalRow: hasDiscount,
     normalTotal,
+    discountTotal,
     grandTotal,
   };
 }

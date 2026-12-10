@@ -861,4 +861,38 @@ test('parseWorkbookSheets strictly matches active database/katalog items and exc
   assert.equal(parsed.products[0].tierPrices?.['5'], '110000');
 });
 
+test('resolveInvoiceSummary computes discountTotal as normalTotal minus grandTotal when discounted and 0 otherwise', () => {
+  const catalog = createSampleCatalog();
+  const discounted = resolveInvoiceSummary(
+    {
+      items: [{ id: 'd1', name: catalog[0].name, unit: 'BTG', qty: '100', price: '78000' }],
+      priceCode: 'AUTO',
+    },
+    catalog,
+  );
+  assert.equal(discounted.showNormalRow, true);
+  assert.equal(discounted.normalTotal, 7800000);
+  assert.equal(discounted.grandTotal, 7600000);
+  assert.equal(discounted.discountTotal, 200000);
+
+  const normalOnly = resolveInvoiceSummary(
+    {
+      items: [{ id: 'd2', name: catalog[0].name, unit: 'BTG', qty: '10', price: '78000' }],
+      priceCode: 'AUTO',
+    },
+    catalog,
+  );
+  assert.equal(normalOnly.showNormalRow, false);
+  assert.equal(normalOnly.discountTotal, 0);
+
+  const tbMode = resolveInvoiceSummary(
+    {
+      items: [{ id: 'd3', name: catalog[0].name, unit: 'BTG', qty: '100', price: '78000' }],
+      priceCode: 'TB',
+    },
+    catalog,
+  );
+  assert.equal(tbMode.showNormalRow, false);
+  assert.equal(tbMode.discountTotal, 0);
+});
 
