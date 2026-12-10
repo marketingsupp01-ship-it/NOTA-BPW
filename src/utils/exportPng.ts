@@ -177,9 +177,9 @@ export function renderInvoiceToCanvas(
   ctx.moveTo(marginX, footerSummaryTop);
   ctx.lineTo(tableRight, footerSummaryTop);
   if (showNormalRow) {
-    ctx.moveTo(marginX, discountTop);
+    ctx.moveTo(colX[4], discountTop);
     ctx.lineTo(tableRight, discountTop);
-    ctx.moveTo(marginX, totalTop);
+    ctx.moveTo(colX[4], totalTop);
     ctx.lineTo(tableRight, totalTop);
   }
   ctx.stroke();
