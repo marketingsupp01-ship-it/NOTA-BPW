@@ -218,10 +218,10 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
 
             <tfoot>
               {/* Normal Price & Discount Rows: hidden when Kode is TB or no discount applies */}
-              {showNormalRow && (
+              {showNormalRow ? (
                 <>
                   <tr className="h-[29px]" data-testid="sheet-normal-row">
-                    <td colSpan={4} className="border-t border-x border-black border-b-0 px-2" />
+                    <td colSpan={4} rowSpan={3} className="border border-black px-2" />
                     <td className="border border-black text-center font-semibold text-[15px] leading-none px-2 text-black">
                       {data.subtotalLabel.trim() || 'HARGA NORMAL'}
                     </td>
@@ -233,7 +233,6 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
                     </td>
                   </tr>
                   <tr className="h-[29px]" data-testid="sheet-discount-row">
-                    <td colSpan={4} className="border-x border-black border-y-0 px-2" />
                     <td className="border border-black text-center font-semibold text-[15px] leading-none px-2 text-black">
                       DISKON
                     </td>
@@ -244,29 +243,32 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
                       </div>
                     </td>
                   </tr>
+                  <tr className="h-[31px]" data-testid="sheet-total-row">
+                    <td className="border border-black text-center font-bold text-[18px] leading-none px-2 text-black">
+                      {data.totalLabel || 'TOTAL'}
+                    </td>
+                    <td className="border border-black px-2.5 font-bold text-[18px] leading-none text-black tabular-nums">
+                      <div className="flex items-center justify-between w-full">
+                        <span>Rp</span>
+                        <span>{formatRupiahNumber(grandTotal)}</span>
+                      </div>
+                    </td>
+                  </tr>
                 </>
+              ) : (
+                <tr className="h-[31px]" data-testid="sheet-total-row">
+                  <td colSpan={4} className="border border-black px-2" />
+                  <td className="border border-black text-center font-bold text-[18px] leading-none px-2 text-black">
+                    {data.totalLabel || 'TOTAL'}
+                  </td>
+                  <td className="border border-black px-2.5 font-bold text-[18px] leading-none text-black tabular-nums">
+                    <div className="flex items-center justify-between w-full">
+                      <span>Rp</span>
+                      <span>{formatRupiahNumber(grandTotal)}</span>
+                    </div>
+                  </td>
+                </tr>
               )}
-
-              {/* TOTAL Row */}
-              <tr className="h-[31px]" data-testid="sheet-total-row">
-                <td
-                  colSpan={4}
-                  className={
-                    showNormalRow
-                      ? 'border-x border-b border-black border-t-0 px-2'
-                      : 'border border-black px-2'
-                  }
-                />
-                <td className="border border-black text-center font-bold text-[18px] leading-none px-2 text-black">
-                  {data.totalLabel || 'TOTAL'}
-                </td>
-                <td className="border border-black px-2.5 font-bold text-[18px] leading-none text-black tabular-nums">
-                  <div className="flex items-center justify-between w-full">
-                    <span>Rp</span>
-                    <span>{formatRupiahNumber(grandTotal)}</span>
-                  </div>
-                </td>
-              </tr>
             </tfoot>
           </table>
         </section>

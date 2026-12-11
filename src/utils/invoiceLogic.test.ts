@@ -33,6 +33,7 @@ import {
   parseNumericInput,
   removeItemFromList,
   resolveAutoTierFromTotal,
+  resolveDpCalculation,
   resolveInvoiceSummary,
   resolveItemPricing,
   resolveItemUnit,
@@ -895,4 +896,41 @@ test('resolveInvoiceSummary computes discountTotal as normalTotal minus grandTot
   assert.equal(tbMode.showNormalRow, false);
   assert.equal(tbMode.discountTotal, 0);
 });
+
+test('resolveDpCalculation computes remaining balance, full payment, overpayment, and formatted Indonesian inputs accurately', () => {
+  const emptyDp = resolveDpCalculation(8203000, '');
+  assert.equal(emptyDp.dpAmount, 0);
+  assert.equal(emptyDp.remaining, 8203000);
+  assert.equal(emptyDp.overpayment, 0);
+  assert.equal(emptyDp.isPaidOff, false);
+
+  const partialDp = resolveDpCalculation(8203000, '2000000');
+  assert.equal(partialDp.dpAmount, 2000000);
+  assert.equal(partialDp.remaining, 6203000);
+  assert.equal(partialDp.overpayment, 0);
+  assert.equal(partialDp.isPaidOff, false);
+
+  const formattedDp = resolveDpCalculation(8203000, 'Rp 2.500.000');
+  assert.equal(formattedDp.dpAmount, 2500000);
+  assert.equal(formattedDp.remaining, 5703000);
+  assert.equal(formattedDp.isPaidOff, false);
+
+  const exactDp = resolveDpCalculation(8203000, '8.203.000');
+  assert.equal(exactDp.dpAmount, 8203000);
+  assert.equal(exactDp.remaining, 0);
+  assert.equal(exactDp.overpayment, 0);
+  assert.equal(exactDp.isPaidOff, true);
+
+  const overDp = resolveDpCalculation(8203000, '9000000');
+  assert.equal(overDp.dpAmount, 9000000);
+  assert.equal(overDp.remaining, 0);
+  assert.equal(overDp.overpayment, 797000);
+  assert.equal(overDp.isPaidOff, true);
+
+  const zeroTotal = resolveDpCalculation(0, '500000');
+  assert.equal(zeroTotal.dpAmount, 500000);
+  assert.equal(zeroTotal.remaining, 0);
+  assert.equal(zeroTotal.isPaidOff, false);
+});
+
 

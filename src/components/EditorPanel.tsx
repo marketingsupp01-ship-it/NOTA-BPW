@@ -22,6 +22,7 @@ import {
   normalizeDatabaseUnit,
   normalizePriceCode,
   parseNumericInput,
+  resolveDpCalculation,
   resolveInvoiceSummary,
   resolveItemPricing,
   resolveItemUnit,
@@ -69,9 +70,11 @@ const EMPTY_DRAFT: DraftItemState = {
 interface EditorPanelProps {
   data: InvoiceData;
   catalog: CatalogProduct[];
+  dpInput: string;
   editingHistoryLabel?: string | null;
   recipientNameError?: string | null;
   onRecipientNameBlurEmpty?: () => void;
+  onDpChange: (value: string) => void;
   onStartNewNota: () => void;
   onOpenCatalog: () => void;
   onChange: (next: InvoiceData) => void;
@@ -84,9 +87,11 @@ interface EditorPanelProps {
 export function EditorPanel({
   data,
   catalog,
+  dpInput,
   editingHistoryLabel = null,
   recipientNameError = null,
   onRecipientNameBlurEmpty,
+  onDpChange,
   onStartNewNota,
   onOpenCatalog,
   onChange,
@@ -133,6 +138,7 @@ export function EditorPanel({
   const activePpnCode: PriceTierCode = data.ppnPriceCode === undefined ? 'AUTO' : data.ppnPriceCode;
   const modeCatalog = getCatalogProductsForMode(catalog, isPpnMode);
   const summary = resolveInvoiceSummary(data, catalog);
+  const dpCalculation = resolveDpCalculation(summary.grandTotal, dpInput);
   const activeCreatorColor = data.creatorColor || DEFAULT_CREATOR_COLOR;
 
   const effectiveCodeDisplay =
@@ -1166,6 +1172,118 @@ export function EditorPanel({
               })}
             </div>
           )}
+
+          {/* Calculator-only DP & Remaining Balance Box (never printed or exported on nota) */}
+          <div
+            data-testid="dp-calculator-card"
+            className="rounded-lg border border-slate-200 bg-slate-50/90 p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800">
+                Hitung DP &amp; Kekurangan
+              </span>
+              <span className="text-[10px] font-medium text-slate-500">
+                Tidak tampil di nota
+              </span>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="dp-amount-input"
+                  className="block text-xs font-medium text-slate-600"
+                >
+                  Nominal DP / Uang Muka (Rp)
+                </label>
+                {dpInput.trim() !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => onDpChange('')}
+                    aria-label="Hapus nominal DP"
+                    className="text-[11px] font-medium text-slate-600 underline hover:text-slate-900 cursor-pointer"
+                  >
+                    Reset DP
+                  </button>
+                )}
+              </div>
+              <input
+                id="dp-amount-input"
+                type="text"
+                inputMode="numeric"
+                value={dpInput}
+                onChange={(e) => onDpChange(e.target.value)}
+                placeholder="cth: 2.000.000"
+                className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+              />
+            </div>
+
+            <div className="pt-2 border-t border-slate-200 space-y-1 text-xs">
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Total Nota</span>
+                <span className="font-mono-tabular font-medium text-slate-800">
+                  Rp {formatRupiahNumber(summary.grandTotal)}
+                </span>
+              </div>
+              {dpCalculation.dpAmount > 0 && (
+                <div className="flex items-center justify-between text-slate-600">
+                  <span>DP Dibayar</span>
+                  <span
+                    data-testid="dp-paid-amount"
+                    className="font-mono-tabular font-medium text-slate-800"
+                  >
+                    - Rp {formatRupiahNumber(dpCalculation.dpAmount)}
+                  </span>
+                </div>
+              )}
+              <div
+                data-testid="dp-calculator-result"
+                className="pt-1 border-t border-slate-200/80 flex items-center justify-between"
+              >
+                {summary.grandTotal <= 0 ? (
+                  <>
+                    <span className="font-semibold text-slate-700">Kurang Bayar</span>
+                    <span
+                      data-testid="dp-remaining-amount"
+                      className="font-mono-tabular font-semibold text-slate-500"
+                    >
+                      Rp -
+                    </span>
+                  </>
+                ) : dpCalculation.isPaidOff ? (
+                  <>
+                    <span className="font-semibold text-emerald-700">Status Pembayaran</span>
+                    <span
+                      data-testid="dp-remaining-amount"
+                      className="font-mono-tabular font-bold text-emerald-700"
+                    >
+                      Lunas
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-slate-900">Kurang Bayar</span>
+                    <span
+                      data-testid="dp-remaining-amount"
+                      className="font-mono-tabular font-bold text-amber-700 text-sm"
+                    >
+                      Rp {formatRupiahNumber(dpCalculation.remaining)}
+                    </span>
+                  </>
+                )}
+              </div>
+              {summary.grandTotal > 0 && dpCalculation.overpayment > 0 && (
+                <div className="flex items-center justify-between text-emerald-700">
+                  <span>Lebih Bayar / Kembalian</span>
+                  <span
+                    data-testid="dp-overpayment-amount"
+                    className="font-mono-tabular font-semibold"
+                  >
+                    Rp {formatRupiahNumber(dpCalculation.overpayment)}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
         </section>
 
         {/* Section 3: Attention & Signature */}

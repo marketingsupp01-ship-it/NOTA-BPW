@@ -64,6 +64,7 @@ const CATALOG_STORAGE_KEY = 'proforma_product_catalog_v1';
 const EDITING_HISTORY_ID_KEY = 'proforma_editing_history_id_v1';
 const GSHEET_CONFIG_STORAGE_KEY = 'proforma_gsheet_config_v1';
 const CREATOR_COLOR_STORAGE_KEY = 'proforma_creator_color_v1';
+const DP_INPUT_STORAGE_KEY = 'proforma_dp_input_v1';
 
 const DEFAULT_SHEET_CONFIG: GoogleSheetLinkConfig = {
   spreadsheetInput: '',
@@ -206,6 +207,14 @@ function loadEditingHistoryId(): string | null {
   }
 }
 
+function loadDpInput(): string {
+  try {
+    return localStorage.getItem(DP_INPUT_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
 function loadGoogleSheetConfig(): GoogleSheetLinkConfig {
   try {
     const raw = localStorage.getItem(GSHEET_CONFIG_STORAGE_KEY);
@@ -229,6 +238,7 @@ export default function App() {
   const [invoice, setInvoice] = useState<InvoiceData>(loadInitialInvoice);
   const [history, setHistory] = useState<SavedInvoiceRecord[]>(loadHistoryRecords);
   const [editingHistoryId, setEditingHistoryId] = useState<string | null>(loadEditingHistoryId);
+  const [dpInput, setDpInput] = useState<string>(loadDpInput);
   const [catalog, setCatalog] = useState<CatalogProduct[]>(loadCatalogProducts);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
@@ -373,6 +383,18 @@ export default function App() {
     }
   }, [editingHistoryId]);
 
+  useEffect(() => {
+    try {
+      if (dpInput) {
+        localStorage.setItem(DP_INPUT_STORAGE_KEY, dpInput);
+      } else {
+        localStorage.removeItem(DP_INPUT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [dpInput]);
+
   const summary = resolveInvoiceSummary(invoice, catalog);
 
   // Subscribe to shared team invoice history in Firestore once authenticated
@@ -497,6 +519,7 @@ export default function App() {
   const handleResetTemplate = () => {
     isAutoDateRef.current = true;
     setEditingHistoryId(null);
+    setDpInput('');
     setRecipientNameError(null);
     const keptColor = invoice.creatorColor || loadPreferredCreatorColor();
     savePreferredCreatorColor(keptColor);
@@ -507,6 +530,7 @@ export default function App() {
   const handleLoadSample = () => {
     isAutoDateRef.current = true;
     setEditingHistoryId(null);
+    setDpInput('');
     setRecipientNameError(null);
     setInvoice(createSampleInvoice());
     if (catalog.length === 0) {
@@ -890,6 +914,7 @@ export default function App() {
       isAutoDateRef.current = true;
       savePreferredCreatorColor(finalized.nextInvoice.creatorColor);
       setInvoice(finalized.nextInvoice);
+      setDpInput('');
 
       if (copyResult === 'copied') {
         setFeedbackMessage(
@@ -1030,6 +1055,7 @@ export default function App() {
             <EditorPanel
               data={invoice}
               catalog={catalog}
+              dpInput={dpInput}
               editingHistoryLabel={
                 editingHistoryId
                   ? history.find((r) => r.id === editingHistoryId)?.label ?? null
@@ -1039,6 +1065,7 @@ export default function App() {
               onRecipientNameBlurEmpty={() =>
                 setRecipientNameError(REQUIRED_RECIPIENT_NAME_NOTIFICATION)
               }
+              onDpChange={setDpInput}
               onStartNewNota={handleResetTemplate}
               onOpenCatalog={() => setIsCatalogOpen(true)}
               onChange={handleInvoiceChange}
@@ -1265,6 +1292,7 @@ export default function App() {
           const loaded = normalizeLoadedInvoice(record.data);
           isAutoDateRef.current = loaded.dateText === syncDateTextToToday(loaded.dateText);
           setEditingHistoryId(record.id);
+          setDpInput('');
           setRecipientNameError(
             isRecipientNameValid(loaded) ? null : REQUIRED_RECIPIENT_NAME_NOTIFICATION,
           );

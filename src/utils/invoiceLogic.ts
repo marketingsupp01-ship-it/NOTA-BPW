@@ -729,6 +729,30 @@ export function resolveInvoiceSummary(
   };
 }
 
+export interface ResolvedDpCalculation {
+  dpAmount: number;
+  remaining: number;
+  overpayment: number;
+  isPaidOff: boolean;
+}
+
+export function resolveDpCalculation(
+  grandTotal: number,
+  rawDp: string | number,
+): ResolvedDpCalculation {
+  const safeTotal = Number.isFinite(grandTotal) && grandTotal > 0 ? Math.round(grandTotal) : 0;
+  const dpAmount = Math.round(parseNumericInput(rawDp));
+  const remaining = Math.max(0, safeTotal - dpAmount);
+  const overpayment = dpAmount > safeTotal ? dpAmount - safeTotal : 0;
+  const isPaidOff = safeTotal > 0 && remaining === 0 && dpAmount >= safeTotal;
+  return {
+    dpAmount,
+    remaining,
+    overpayment,
+    isPaidOff,
+  };
+}
+
 export function calculateLineTotal(item: Pick<InvoiceItem, 'qty' | 'price'>): number {
   const qty = parseNumericInput(item.qty);
   const price = parseNumericInput(item.price);
