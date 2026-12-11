@@ -28,6 +28,7 @@ export interface InvoiceItem {
   price: string;
   tierPrices?: TierPriceMap;
   isManualPrice?: boolean;
+  delivered?: boolean;
 }
 
 export interface AttentionLine {

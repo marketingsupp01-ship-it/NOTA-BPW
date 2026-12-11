@@ -171,10 +171,20 @@ export function HistoryModal({
                         )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5 font-mono-tabular">
-                        {[districtDisplay, rec.data.dateText].filter(Boolean).join(' · ')} ·{' '}
-                        {rec.data.items.filter((i) => i.name.trim() || i.qty.trim() || i.price.trim()).length}{' '}
-                        baris · Rp {formatRupiahNumber(rec.total)}
-                        {rec.updatedByLabel ? ` · ${rec.updatedByLabel}` : ''}
+                        {(() => {
+                          const populated = rec.data.items.filter(
+                            (i) => i.name.trim() || i.qty.trim() || i.price.trim(),
+                          );
+                          const deliveredCount = populated.filter((i) => i.delivered).length;
+                          return (
+                            <>
+                              {[districtDisplay, rec.data.dateText].filter(Boolean).join(' · ')} ·{' '}
+                              {populated.length} baris · Rp {formatRupiahNumber(rec.total)}
+                              {deliveredCount > 0 ? ` · ${deliveredCount}/${populated.length} terkirim` : ''}
+                              {rec.updatedByLabel ? ` · ${rec.updatedByLabel}` : ''}
+                            </>
+                          );
+                        })()}
                       </p>
                     </div>
                     <span className="text-xs font-medium text-slate-700 shrink-0">

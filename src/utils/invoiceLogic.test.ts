@@ -33,12 +33,15 @@ import {
   parseNumericInput,
   removeItemFromList,
   resolveAutoTierFromTotal,
+  resolveDeliveredSummary,
   resolveDpCalculation,
   resolveInvoiceSummary,
   resolveItemPricing,
   resolveItemUnit,
   searchCatalogProducts,
+  setAllItemsDeliveredInList,
   syncDateTextToToday,
+  toggleItemDeliveredInList,
   upsertHistoryRecord,
 } from './invoiceLogic';
 import { parseCatalogRows, parseWorkbookSheets } from './catalogExcel';
@@ -932,5 +935,58 @@ test('resolveDpCalculation computes remaining balance, full payment, overpayment
   assert.equal(zeroTotal.remaining, 0);
   assert.equal(zeroTotal.isPaidOff, false);
 });
+
+test('toggleItemDeliveredInList, setAllItemsDeliveredInList, and resolveDeliveredSummary compute delivered & undelivered totals accurately', () => {
+  const sample = createSampleInvoice();
+  // Sample has 5 items under Auto 5jt tier:
+  // item 0: 50*76000 = 3,800,000
+  // item 1: 20*142000 = 2,840,000
+  // item 2: 25*25000 = 625,000
+  // item 3: 10*50000 = 500,000
+  // item 4: 12*36500 = 438,000
+  // Total = 8,203,000
+  const initialSummary = resolveDeliveredSummary(sample);
+  assert.equal(initialSummary.totalCount, 5);
+  assert.equal(initialSummary.deliveredCount, 0);
+  assert.equal(initialSummary.undeliveredCount, 5);
+  assert.equal(initialSummary.deliveredTotal, 0);
+  assert.equal(initialSummary.undeliveredTotal, 8203000);
+  assert.equal(initialSummary.allDelivered, false);
+
+  const afterTwoChecked = toggleItemDeliveredInList(
+    toggleItemDeliveredInList(sample.items, sample.items[0].id),
+    sample.items[2].id,
+  );
+  const partialSummary = resolveDeliveredSummary({ ...sample, items: afterTwoChecked });
+  assert.equal(partialSummary.deliveredCount, 2);
+  assert.equal(partialSummary.undeliveredCount, 3);
+  assert.equal(partialSummary.deliveredTotal, 4425000);
+  assert.equal(partialSummary.undeliveredTotal, 3778000);
+  assert.equal(partialSummary.allDelivered, false);
+
+  // Unchecking item 0 leaves only item 2
+  const afterUncheckFirst = toggleItemDeliveredInList(afterTwoChecked, sample.items[0].id);
+  const oneSummary = resolveDeliveredSummary({ ...sample, items: afterUncheckFirst });
+  assert.equal(oneSummary.deliveredCount, 1);
+  assert.equal(oneSummary.deliveredTotal, 625000);
+  assert.equal(oneSummary.undeliveredTotal, 7578000);
+
+  // Select all & clear all
+  const allChecked = setAllItemsDeliveredInList(afterUncheckFirst, true);
+  const fullSummary = resolveDeliveredSummary({ ...sample, items: allChecked });
+  assert.equal(fullSummary.deliveredCount, 5);
+  assert.equal(fullSummary.undeliveredCount, 0);
+  assert.equal(fullSummary.deliveredTotal, 8203000);
+  assert.equal(fullSummary.undeliveredTotal, 0);
+  assert.equal(fullSummary.allDelivered, true);
+
+  const allCleared = setAllItemsDeliveredInList(allChecked, false);
+  const clearedSummary = resolveDeliveredSummary({ ...sample, items: allCleared });
+  assert.equal(clearedSummary.deliveredCount, 0);
+  assert.equal(clearedSummary.deliveredTotal, 0);
+  assert.equal(clearedSummary.undeliveredTotal, 8203000);
+  assert.equal(clearedSummary.allDelivered, false);
+});
+
 
 

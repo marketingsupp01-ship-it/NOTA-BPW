@@ -180,6 +180,32 @@ export function removeItemFromList(items: InvoiceItem[], id: string): InvoiceIte
   return remaining.length > 0 ? remaining : [createEmptyItem('1')];
 }
 
+export function toggleItemDeliveredInList(items: InvoiceItem[], id: string): InvoiceItem[] {
+  return items.map((item) => {
+    if (item.id !== id) return item;
+    if (item.delivered) {
+      const { delivered: _removed, ...rest } = item;
+      return rest;
+    }
+    return { ...item, delivered: true };
+  });
+}
+
+export function setAllItemsDeliveredInList(
+  items: InvoiceItem[],
+  delivered: boolean,
+): InvoiceItem[] {
+  return items.map((item) => {
+    if (isInvoiceItemEmpty(item)) return item;
+    if (delivered) {
+      return { ...item, delivered: true };
+    }
+    if (!item.delivered) return item;
+    const { delivered: _removed, ...rest } = item;
+    return rest;
+  });
+}
+
 export function createDefaultAttentionLines(): AttentionLine[] {
   return [
     {
@@ -750,6 +776,50 @@ export function resolveDpCalculation(
     remaining,
     overpayment,
     isPaidOff,
+  };
+}
+
+export interface ResolvedDeliveredSummary {
+  totalCount: number;
+  deliveredCount: number;
+  undeliveredCount: number;
+  deliveredTotal: number;
+  undeliveredTotal: number;
+  allDelivered: boolean;
+}
+
+export function resolveDeliveredSummary(
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
+  catalog: CatalogProduct[] = [],
+): ResolvedDeliveredSummary {
+  const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
+  const effectiveCode = resolveEffectivePriceCode(data, catalog);
+  const populated = data.items.filter((item) => !isInvoiceItemEmpty(item));
+
+  let deliveredCount = 0;
+  let deliveredTotal = 0;
+  let undeliveredTotal = 0;
+
+  for (const item of populated) {
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
+    if (item.delivered) {
+      deliveredCount += 1;
+      deliveredTotal += resolved.sheetDisplayLineTotal;
+    } else {
+      undeliveredTotal += resolved.sheetDisplayLineTotal;
+    }
+  }
+
+  const totalCount = populated.length;
+  const undeliveredCount = totalCount - deliveredCount;
+
+  return {
+    totalCount,
+    deliveredCount,
+    undeliveredCount,
+    deliveredTotal,
+    undeliveredTotal,
+    allDelivered: totalCount > 0 && deliveredCount === totalCount,
   };
 }
 

@@ -45,7 +45,9 @@ import {
   normalizePriceCode,
   removeItemFromList,
   resolveInvoiceSummary,
+  setAllItemsDeliveredInList,
   syncDateTextToToday,
+  toggleItemDeliveredInList,
   upsertHistoryRecord,
 } from './utils/invoiceLogic';
 import {
@@ -110,6 +112,7 @@ function normalizeLoadedInvoice(parsed: InvoiceData, syncDate = false): InvoiceD
     items: parsed.items.map((item) => ({
       ...item,
       unit: normalizeDatabaseUnit(item.unit),
+      ...(item.delivered ? { delivered: true } : {}),
     })),
   };
 }
@@ -505,6 +508,20 @@ export default function App() {
       nextItems.splice(target, 0, moved);
       return { ...prev, items: nextItems };
     });
+  };
+
+  const handleToggleItemDelivered = (id: string) => {
+    setInvoice((prev) => ({
+      ...prev,
+      items: toggleItemDeliveredInList(prev.items, id),
+    }));
+  };
+
+  const handleToggleAllDelivered = (delivered: boolean) => {
+    setInvoice((prev) => ({
+      ...prev,
+      items: setAllItemsDeliveredInList(prev.items, delivered),
+    }));
   };
 
   const handleUpdateAttention = (id: string, patch: Partial<AttentionLine>) => {
@@ -1072,6 +1089,8 @@ export default function App() {
               onCommitItem={handleCommitItem}
               onRemoveItem={handleRemoveItem}
               onMoveItem={handleMoveItem}
+              onToggleItemDelivered={handleToggleItemDelivered}
+              onToggleAllDelivered={handleToggleAllDelivered}
               onUpdateAttention={handleUpdateAttention}
             />
           </div>

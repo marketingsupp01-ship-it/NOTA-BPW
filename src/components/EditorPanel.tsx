@@ -22,6 +22,7 @@ import {
   normalizeDatabaseUnit,
   normalizePriceCode,
   parseNumericInput,
+  resolveDeliveredSummary,
   resolveDpCalculation,
   resolveInvoiceSummary,
   resolveItemPricing,
@@ -81,6 +82,8 @@ interface EditorPanelProps {
   onCommitItem: (draft: Omit<InvoiceItem, 'id'>, editingItemId: string | null) => void;
   onRemoveItem: (id: string) => void;
   onMoveItem: (index: number, direction: -1 | 1) => void;
+  onToggleItemDelivered: (id: string) => void;
+  onToggleAllDelivered: (delivered: boolean) => void;
   onUpdateAttention: (id: string, patch: Partial<AttentionLine>) => void;
 }
 
@@ -98,6 +101,8 @@ export function EditorPanel({
   onCommitItem,
   onRemoveItem,
   onMoveItem,
+  onToggleItemDelivered,
+  onToggleAllDelivered,
   onUpdateAttention,
 }: EditorPanelProps) {
   const [draft, setDraft] = useState<DraftItemState>(EMPTY_DRAFT);
@@ -138,6 +143,7 @@ export function EditorPanel({
   const activePpnCode: PriceTierCode = data.ppnPriceCode === undefined ? 'AUTO' : data.ppnPriceCode;
   const modeCatalog = getCatalogProductsForMode(catalog, isPpnMode);
   const summary = resolveInvoiceSummary(data, catalog);
+  const deliveredSummary = resolveDeliveredSummary(data, catalog);
   const dpCalculation = resolveDpCalculation(summary.grandTotal, dpInput);
   const activeCreatorColor = data.creatorColor || DEFAULT_CREATOR_COLOR;
 
@@ -1091,85 +1097,157 @@ export function EditorPanel({
             )}
           </div>
 
-          {/* Compact Readout of Committed Items (click any item to edit in the 1-row bar above) */}
+          {/* Compact Readout of Committed Items with Delivered Checkboxes */}
           {populatedItems.length > 0 && (
-            <div
-              data-testid="committed-items-list"
-              className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100"
-            >
-              {populatedItems.map((item, idx) => {
-                const resolved = resolveItemPricing(item, summary.effectiveCode, modeCatalog);
-                const displayUnit = resolveItemUnit(item, modeCatalog);
-                const isEditing = editingItemId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    data-testid={`committed-item-${idx}`}
-                    className={`px-2.5 py-2 flex items-center justify-between gap-2 text-xs ${
-                      isEditing ? 'bg-slate-100' : 'hover:bg-slate-50/80'
-                    }`}
+            <div className="space-y-2.5">
+              <div
+                data-testid="committed-items-list"
+                className="rounded-lg border border-slate-200 bg-white divide-y divide-slate-100"
+              >
+                <div className="px-2.5 py-2 bg-slate-50/80 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-slate-700">
+                    Centang Barang Terkirim ({deliveredSummary.deliveredCount}/{deliveredSummary.totalCount})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="toggle-all-delivered-btn"
+                    onClick={() => onToggleAllDelivered(!deliveredSummary.allDelivered)}
+                    className="font-medium text-slate-600 underline hover:text-slate-900 cursor-pointer shrink-0"
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleLoadItemIntoDraft(item)}
-                      className="flex-1 min-w-0 text-left cursor-pointer"
+                    {deliveredSummary.allDelivered ? 'Batal Semua' : 'Centang Semua'}
+                  </button>
+                </div>
+                {populatedItems.map((item, idx) => {
+                  const resolved = resolveItemPricing(item, summary.effectiveCode, modeCatalog);
+                  const displayUnit = resolveItemUnit(item, modeCatalog);
+                  const isEditing = editingItemId === item.id;
+                  const isDelivered = Boolean(item.delivered);
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`committed-item-${idx}`}
+                      className={`px-2.5 py-2 flex items-center justify-between gap-2 text-xs ${
+                        isEditing
+                          ? 'bg-slate-100'
+                          : isDelivered
+                            ? 'bg-emerald-50/70 hover:bg-emerald-50'
+                            : 'hover:bg-slate-50/80'
+                      }`}
                     >
-                      <p className="font-medium text-slate-900 truncate">
-                        <span className="font-mono-tabular text-slate-500 mr-1.5">{idx + 1}.</span>
-                        {item.name || '(Tanpa nama)'}
-                      </p>
-                      <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
-                        {[item.qty || '0', displayUnit].filter(Boolean).join(' ')} × Rp{' '}
-                        {formatRupiahNumber(resolved.sheetDisplayUnitPrice)} ={' '}
-                        <strong className="text-slate-800">
-                          Rp {formatRupiahNumber(resolved.sheetDisplayLineTotal)}
-                        </strong>
-                      </p>
-                    </button>
-                    <div className="flex items-center gap-0.5 shrink-0">
+                      <input
+                        type="checkbox"
+                        data-testid={`delivered-checkbox-${idx}`}
+                        checked={isDelivered}
+                        onChange={() => onToggleItemDelivered(item.id)}
+                        aria-label={`Tandai terkirim: ${item.name || `baris ${idx + 1}`}`}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600 cursor-pointer shrink-0"
+                      />
                       <button
                         type="button"
                         onClick={() => handleLoadItemIntoDraft(item)}
-                        aria-label={`Edit barang baris ${idx + 1}`}
-                        className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+                        className="flex-1 min-w-0 text-left cursor-pointer"
                       >
-                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="font-medium text-slate-900 truncate">
+                            <span className="font-mono-tabular text-slate-500 mr-1.5">{idx + 1}.</span>
+                            {item.name || '(Tanpa nama)'}
+                          </p>
+                          {isDelivered && (
+                            <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                              Terkirim
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 font-mono-tabular mt-0.5">
+                          {[item.qty || '0', displayUnit].filter(Boolean).join(' ')} × Rp{' '}
+                          {formatRupiahNumber(resolved.sheetDisplayUnitPrice)} ={' '}
+                          <strong className="text-slate-800">
+                            Rp {formatRupiahNumber(resolved.sheetDisplayLineTotal)}
+                          </strong>
+                        </p>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => onMoveItem(idx, -1)}
-                        disabled={idx === 0}
-                        aria-label={`Pindahkan baris ${idx + 1} ke atas`}
-                        className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
-                      >
-                        <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onMoveItem(idx, 1)}
-                        disabled={idx === populatedItems.length - 1}
-                        aria-label={`Pindahkan baris ${idx + 1} ke bawah`}
-                        className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
-                      >
-                        <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (editingItemId === item.id) {
-                            handleCancelEditDraft();
-                          }
-                          onRemoveItem(item.id);
-                        }}
-                        aria-label={`Hapus barang baris ${idx + 1}`}
-                        className="p-1 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleLoadItemIntoDraft(item)}
+                          aria-label={`Edit barang baris ${idx + 1}`}
+                          className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMoveItem(idx, -1)}
+                          disabled={idx === 0}
+                          aria-label={`Pindahkan baris ${idx + 1} ke atas`}
+                          className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMoveItem(idx, 1)}
+                          disabled={idx === populatedItems.length - 1}
+                          aria-label={`Pindahkan baris ${idx + 1} ke bawah`}
+                          className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingItemId === item.id) {
+                              handleCancelEditDraft();
+                            }
+                            onRemoveItem(item.id);
+                          }}
+                          aria-label={`Hapus barang baris ${idx + 1}`}
+                          className="p-1 rounded text-slate-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+
+              {/* Delivered vs Undelivered Summary Box (never printed or exported on nota) */}
+              <div
+                data-testid="delivered-summary-card"
+                className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 space-y-1.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-800">
+                    Total Barang Terkirim
+                  </span>
+                  <span className="text-[10px] font-medium text-slate-500">
+                    Tidak tampil di nota
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-700">
+                  <span>
+                    Sudah Terkirim ({deliveredSummary.deliveredCount}/{deliveredSummary.totalCount} barang)
+                  </span>
+                  <span
+                    data-testid="delivered-total-amount"
+                    className={`font-mono-tabular font-bold text-sm ${
+                      deliveredSummary.deliveredTotal > 0 ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    Rp {formatRupiahNumber(deliveredSummary.deliveredTotal)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-600 pt-1 border-t border-emerald-200/70">
+                  <span>Belum Terkirim ({deliveredSummary.undeliveredCount} barang)</span>
+                  <span
+                    data-testid="undelivered-total-amount"
+                    className="font-mono-tabular font-semibold text-slate-800"
+                  >
+                    Rp {formatRupiahNumber(deliveredSummary.undeliveredTotal)}
+                  </span>
+                </div>
+              </div>
             </div>
           )}
 
