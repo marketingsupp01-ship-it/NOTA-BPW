@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { FileText, Search, Trash2, Users, X } from 'lucide-react';
 import type { SavedInvoiceRecord } from '../types/invoice';
 import { DEFAULT_CREATOR_COLOR, formatDistrictAddress, formatRupiahNumber } from '../utils/invoiceLogic';
@@ -27,6 +27,12 @@ export function HistoryModal({
   onDelete,
 }: HistoryModalProps) {
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) {
+      setQuery('');
+    }
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -70,7 +76,10 @@ export function HistoryModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              setQuery('');
+              onClose();
+            }}
             aria-label="Tutup riwayat invoice"
             className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
           >
@@ -149,6 +158,7 @@ export function HistoryModal({
                   <button
                     type="button"
                     onClick={() => {
+                      setQuery('');
                       onLoad(rec);
                       onClose();
                     }}

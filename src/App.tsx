@@ -56,7 +56,13 @@ import {
   upsertSharedInvoice,
 } from './utils/sharedHistory';
 import {
-  mergeSharedAndLocalHistory,
+  mergeInitialLocalHistories,
+  readIdbValue,
+  saveHistoryToLocalStorageSafely,
+  writeIdbValue,
+} from './utils/localPersistence';
+import {
+  reconcileRemoteAndLocalHistory,
   toSafeInvoiceDocId,
 } from './utils/sharedHistoryHelpers';
 
@@ -67,6 +73,7 @@ const EDITING_HISTORY_ID_KEY = 'proforma_editing_history_id_v1';
 const GSHEET_CONFIG_STORAGE_KEY = 'proforma_gsheet_config_v1';
 const CREATOR_COLOR_STORAGE_KEY = 'proforma_creator_color_v1';
 const DP_INPUT_STORAGE_KEY = 'proforma_dp_input_v1';
+const SYNCED_HISTORY_IDS_KEY = 'proforma_synced_history_ids_v1';
 
 const DEFAULT_SHEET_CONFIG: GoogleSheetLinkConfig = {
   spreadsheetInput: '',
@@ -218,6 +225,27 @@ function loadDpInput(): string {
   }
 }
 
+function loadSyncedRemoteIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(SYNCED_HISTORY_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSyncedRemoteIds(ids: Set<string>): void {
+  try {
+    localStorage.setItem(SYNCED_HISTORY_IDS_KEY, JSON.stringify(Array.from(ids)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function loadGoogleSheetConfig(): GoogleSheetLinkConfig {
   try {
     const raw = localStorage.getItem(GSHEET_CONFIG_STORAGE_KEY);
@@ -273,7 +301,11 @@ export default function App() {
   catalogRef.current = catalog;
   const historyRef = useRef(history);
   historyRef.current = history;
-  const hasMigratedLocalHistoryRef = useRef(false);
+  const syncedRemoteIdsRef = useRef<Set<string>>(loadSyncedRemoteIds());
+  const pendingSyncCountsRef = useRef<Map<string, number>>(new Map());
+  const deletedHistoryIdsRef = useRef<Set<string>>(new Set());
+  const hasHydratedIdbHistoryRef = useRef(false);
+  const hasHydratedIdbCatalogRef = useRef(false);
   const pendingFirestoreSyncRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -332,10 +364,46 @@ export default function App() {
   }, [invoice]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
-    } catch {
-      // Ignore storage quota errors
+    let active = true;
+    void readIdbValue<SavedInvoiceRecord[]>('history').then((idbHistory) => {
+      if (!active) return;
+      hasHydratedIdbHistoryRef.current = true;
+      if (Array.isArray(idbHistory) && idbHistory.length > 0) {
+        const merged = mergeInitialLocalHistories(
+          historyRef.current,
+          idbHistory,
+          deletedHistoryIdsRef.current,
+        );
+        historyRef.current = merged;
+        setHistory(merged);
+        void writeIdbValue('history', merged);
+      } else if (historyRef.current.length > 0) {
+        void writeIdbValue('history', historyRef.current);
+      }
+    });
+    void readIdbValue<CatalogProduct[]>('catalog').then((idbCatalog) => {
+      if (!active) return;
+      hasHydratedIdbCatalogRef.current = true;
+      if (
+        catalogRef.current.length === 0 &&
+        Array.isArray(idbCatalog) &&
+        idbCatalog.length > 0
+      ) {
+        catalogRef.current = idbCatalog;
+        setCatalog(idbCatalog);
+      } else if (catalogRef.current.length > 0) {
+        void writeIdbValue('catalog', catalogRef.current);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    saveHistoryToLocalStorageSafely(HISTORY_STORAGE_KEY, CATALOG_STORAGE_KEY, history);
+    if (hasHydratedIdbHistoryRef.current) {
+      void writeIdbValue('history', history);
     }
   }, [history]);
 
@@ -343,7 +411,10 @@ export default function App() {
     try {
       localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(catalog));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage quota errors; IndexedDB retains full catalog
+    }
+    if (hasHydratedIdbCatalogRef.current) {
+      void writeIdbValue('catalog', catalog);
     }
   }, [catalog]);
 
@@ -400,34 +471,65 @@ export default function App() {
 
   const summary = resolveInvoiceSummary(invoice, catalog);
 
+  const syncRecordToFirestore = useCallback(
+    (record: SavedInvoiceRecord, errorMessage = 'Gagal menyimpan nota ke riwayat bersama.') => {
+      const safeId = toSafeInvoiceDocId(record.id);
+      const nextCount = (pendingSyncCountsRef.current.get(safeId) ?? 0) + 1;
+      pendingSyncCountsRef.current.set(safeId, nextCount);
+
+      void upsertSharedInvoice(record)
+        .then(() => {
+          syncedRemoteIdsRef.current.add(safeId);
+          saveSyncedRemoteIds(syncedRemoteIdsRef.current);
+        })
+        .catch(() => {
+          setSharedHistoryError(errorMessage);
+        })
+        .finally(() => {
+          const current = pendingSyncCountsRef.current.get(safeId) ?? 0;
+          if (current <= 1) {
+            pendingSyncCountsRef.current.delete(safeId);
+          } else {
+            pendingSyncCountsRef.current.set(safeId, current - 1);
+          }
+        });
+    },
+    [],
+  );
+
   // Subscribe to shared team invoice history in Firestore once authenticated
   useEffect(() => {
     if (!isGoogleSignedIn) {
-      hasMigratedLocalHistoryRef.current = false;
       setSharedHistoryError(null);
       return;
     }
 
     const unsubscribe = subscribeToSharedInvoices(
-      (remoteRecords) => {
+      (remoteRecords, { fromCache }) => {
         setSharedHistoryError(null);
-        if (!hasMigratedLocalHistoryRef.current) {
-          hasMigratedLocalHistoryRef.current = true;
-          const remoteIds = new Set(remoteRecords.map((r) => toSafeInvoiceDocId(r.id)));
-          const localOnly = historyRef.current.filter(
-            (rec) => !remoteIds.has(toSafeInvoiceDocId(rec.id)),
-          );
-          for (const rec of localOnly) {
-            void upsertSharedInvoice(rec).catch(() => {
-              setSharedHistoryError(
-                'Sebagian riwayat lokal gagal diunggah ke server. Klik Simpan pada nota untuk menyinkronkan.',
-              );
-            });
+        const result = reconcileRemoteAndLocalHistory({
+          remoteRecords,
+          localRecords: historyRef.current,
+          syncedRemoteIds: syncedRemoteIdsRef.current,
+          pendingSyncIds: new Set(pendingSyncCountsRef.current.keys()),
+          deletedIds: deletedHistoryIdsRef.current,
+          fromCache,
+        });
+
+        syncedRemoteIdsRef.current = result.nextSyncedRemoteIds;
+        saveSyncedRemoteIds(result.nextSyncedRemoteIds);
+
+        historyRef.current = result.mergedRecords;
+        setHistory(result.mergedRecords);
+
+        if (!fromCache) {
+          for (const rec of result.recordsToUpload) {
+            syncRecordToFirestore(
+              rec,
+              'Sebagian riwayat lokal gagal diunggah ke server. Perubahan tetap tersimpan secara lokal.',
+            );
           }
-          setHistory(mergeSharedAndLocalHistory(remoteRecords, localOnly));
-          return;
         }
-        setHistory(remoteRecords);
       },
       () => {
         setSharedHistoryError(
@@ -439,7 +541,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [isGoogleSignedIn]);
+  }, [isGoogleSignedIn, syncRecordToFirestore]);
 
   // When editing an existing history nota, automatically keep that record updated in place
   useEffect(() => {
@@ -466,9 +568,11 @@ export default function App() {
       data: invoice,
     };
 
-    setHistory((prev) =>
-      prev.map((rec) => (rec.id === editingHistoryId ? updatedRecord : rec)),
+    const nextHistory = historyRef.current.map((rec) =>
+      rec.id === editingHistoryId ? updatedRecord : rec,
     );
+    historyRef.current = nextHistory;
+    setHistory(nextHistory);
 
     if (isGoogleSignedIn) {
       if (pendingFirestoreSyncRef.current !== null) {
@@ -476,12 +580,10 @@ export default function App() {
       }
       pendingFirestoreSyncRef.current = window.setTimeout(() => {
         pendingFirestoreSyncRef.current = null;
-        void upsertSharedInvoice(updatedRecord).catch(() => {
-          setSharedHistoryError('Gagal menyimpan perubahan nota ke riwayat bersama.');
-        });
+        syncRecordToFirestore(updatedRecord, 'Gagal menyimpan perubahan nota ke riwayat bersama.');
       }, 700);
     }
-  }, [invoice, editingHistoryId, summary.grandTotal, isGoogleSignedIn]);
+  }, [invoice, editingHistoryId, summary.grandTotal, isGoogleSignedIn, syncRecordToFirestore]);
 
   const activeScale = zoomMode === 'fit' ? fitScale : zoomMode === '75' ? 0.75 : 1;
 
@@ -558,16 +660,18 @@ export default function App() {
 
   const handleSaveToHistory = () => {
     if (!requireRecipientName()) return;
+    const currentHistory = historyRef.current;
     const isUpdatingExisting = Boolean(
-      editingHistoryId && history.some((rec) => rec.id === editingHistoryId),
+      editingHistoryId && currentHistory.some((rec) => rec.id === editingHistoryId),
     );
-    const { records: nextRecords, savedId } = upsertHistoryRecord(history, editingHistoryId, {
+    const { records: nextRecords, savedId } = upsertHistoryRecord(currentHistory, editingHistoryId, {
       savedAt: new Date().toISOString(),
       label: buildInvoiceSummaryLabel(invoice),
       total: summary.grandTotal,
       creatorColor: invoice.creatorColor || DEFAULT_CREATOR_COLOR,
       data: invoice,
     });
+    historyRef.current = nextRecords;
     setHistory(nextRecords);
     setEditingHistoryId(savedId);
     const savedRec = nextRecords.find((r) => r.id === savedId);
@@ -576,9 +680,7 @@ export default function App() {
         window.clearTimeout(pendingFirestoreSyncRef.current);
         pendingFirestoreSyncRef.current = null;
       }
-      void upsertSharedInvoice(savedRec).catch(() => {
-        setSharedHistoryError('Gagal menyimpan nota ke riwayat bersama.');
-      });
+      syncRecordToFirestore(savedRec, 'Gagal menyimpan nota ke riwayat bersama.');
     }
     setFeedbackMessage(
       isUpdatingExisting
@@ -588,7 +690,15 @@ export default function App() {
   };
 
   const handleDeleteHistory = (id: string) => {
-    setHistory((prev) => prev.filter((item) => item.id !== id));
+    const safeId = toSafeInvoiceDocId(id);
+    deletedHistoryIdsRef.current.add(safeId);
+    syncedRemoteIdsRef.current.delete(safeId);
+    saveSyncedRemoteIds(syncedRemoteIdsRef.current);
+    const next = historyRef.current.filter(
+      (item) => item.id !== id && toSafeInvoiceDocId(item.id) !== safeId,
+    );
+    historyRef.current = next;
+    setHistory(next);
     if (editingHistoryId === id) {
       setEditingHistoryId(null);
     }
@@ -906,11 +1016,12 @@ export default function App() {
     try {
       const copyResult = await copyInvoicePngToClipboard(snapshotInvoice, catalog);
       const finalized = finalizeInvoiceToHistory(
-        history,
+        historyRef.current,
         editingHistoryId,
         snapshotInvoice,
         snapshotTotal,
       );
+      historyRef.current = finalized.records;
       setHistory(finalized.records);
       setEditingHistoryId(finalized.nextEditingHistoryId);
       if (hadContent && isGoogleSignedIn) {
@@ -923,9 +1034,7 @@ export default function App() {
             window.clearTimeout(pendingFirestoreSyncRef.current);
             pendingFirestoreSyncRef.current = null;
           }
-          void upsertSharedInvoice(targetRecord).catch(() => {
-            setSharedHistoryError('Gagal menyimpan nota ke riwayat bersama.');
-          });
+          syncRecordToFirestore(targetRecord, 'Gagal menyimpan nota ke riwayat bersama.');
         }
       }
       isAutoDateRef.current = true;

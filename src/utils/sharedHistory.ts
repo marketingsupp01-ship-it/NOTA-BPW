@@ -91,7 +91,7 @@ async function testConnection(): Promise<void> {
 void testConnection();
 
 export function subscribeToSharedInvoices(
-  onRecords: (records: SavedInvoiceRecord[]) => void,
+  onRecords: (records: SavedInvoiceRecord[], meta: { fromCache: boolean }) => void,
   onError?: (err: unknown) => void,
 ): Unsubscribe {
   const path = 'invoices';
@@ -125,7 +125,7 @@ export function subscribeToSharedInvoices(
       });
 
       nextRecords.sort((a, b) => b.savedAt.localeCompare(a.savedAt));
-      onRecords(nextRecords);
+      onRecords(nextRecords, { fromCache: snapshot.metadata.fromCache });
     },
     (error) => {
       try {

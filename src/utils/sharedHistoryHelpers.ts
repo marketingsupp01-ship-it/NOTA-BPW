@@ -113,18 +113,112 @@ export function mergeSharedAndLocalHistory(
 ): SavedInvoiceRecord[] {
   const byId = new Map<string, SavedInvoiceRecord>();
   for (const rec of localRecords) {
-    byId.set(toSafeInvoiceDocId(rec.id), {
+    const safeId = toSafeInvoiceDocId(rec.id);
+    byId.set(safeId, {
       ...rec,
-      id: toSafeInvoiceDocId(rec.id),
+      id: safeId,
     });
   }
   for (const rec of remoteRecords) {
-    byId.set(toSafeInvoiceDocId(rec.id), {
+    const safeId = toSafeInvoiceDocId(rec.id);
+    const existing = byId.get(safeId);
+    if (existing && existing.savedAt > rec.savedAt) {
+      continue;
+    }
+    byId.set(safeId, {
       ...rec,
-      id: toSafeInvoiceDocId(rec.id),
+      id: safeId,
     });
   }
-  return Array.from(byId.values())
-    .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
-    .slice(0, 100);
+  return Array.from(byId.values()).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
 }
+
+export interface ReconcileHistoryOptions {
+  remoteRecords: SavedInvoiceRecord[];
+  localRecords: SavedInvoiceRecord[];
+  syncedRemoteIds: Set<string>;
+  pendingSyncIds: Set<string>;
+  deletedIds: Set<string>;
+  fromCache: boolean;
+}
+
+export interface ReconcileHistoryResult {
+  mergedRecords: SavedInvoiceRecord[];
+  recordsToUpload: SavedInvoiceRecord[];
+  nextSyncedRemoteIds: Set<string>;
+}
+
+/**
+ * Reconciles Firestore snapshot records with local records without ever dropping
+ * unsynced local records, in-flight uploads, or records during cache-only snapshots.
+ */
+export function reconcileRemoteAndLocalHistory({
+  remoteRecords,
+  localRecords,
+  syncedRemoteIds,
+  pendingSyncIds,
+  deletedIds,
+  fromCache,
+}: ReconcileHistoryOptions): ReconcileHistoryResult {
+  const byId = new Map<string, SavedInvoiceRecord>();
+  const remoteIdSet = new Set<string>();
+  const nextSyncedRemoteIds = new Set<string>(syncedRemoteIds);
+
+  for (const rec of remoteRecords) {
+    const safeId = toSafeInvoiceDocId(rec.id);
+    if (deletedIds.has(safeId)) continue;
+    remoteIdSet.add(safeId);
+    if (!fromCache) {
+      nextSyncedRemoteIds.add(safeId);
+    }
+    byId.set(safeId, {
+      ...rec,
+      id: safeId,
+    });
+  }
+
+  const recordsToUpload: SavedInvoiceRecord[] = [];
+
+  for (const rec of localRecords) {
+    const safeId = toSafeInvoiceDocId(rec.id);
+    if (deletedIds.has(safeId)) continue;
+
+    const remoteRec = byId.get(safeId);
+    if (!remoteRec) {
+      const wasConfirmedOnServerAndRemovedRemotely =
+        !fromCache && syncedRemoteIds.has(safeId) && !pendingSyncIds.has(safeId);
+      if (wasConfirmedOnServerAndRemovedRemotely) {
+        nextSyncedRemoteIds.delete(safeId);
+        continue;
+      }
+
+      const normalizedLocal: SavedInvoiceRecord = {
+        ...rec,
+        id: safeId,
+      };
+      byId.set(safeId, normalizedLocal);
+      if (!pendingSyncIds.has(safeId)) {
+        recordsToUpload.push(normalizedLocal);
+      }
+      continue;
+    }
+
+    if (pendingSyncIds.has(safeId) && rec.savedAt > remoteRec.savedAt) {
+      byId.set(safeId, {
+        ...rec,
+        id: safeId,
+      });
+    }
+  }
+
+  const mergedRecords = Array.from(byId.values()).sort((a, b) =>
+    b.savedAt.localeCompare(a.savedAt),
+  );
+
+  return {
+    mergedRecords,
+    recordsToUpload,
+    nextSyncedRemoteIds,
+  };
+}
+
