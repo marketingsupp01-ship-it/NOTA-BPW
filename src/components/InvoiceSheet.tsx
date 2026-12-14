@@ -1,4 +1,4 @@
-import type { CatalogProduct, InvoiceData } from '../types/invoice';
+import type { BasicBesiRule, CatalogProduct, InvoiceData } from '../types/invoice';
 import {
   DEFAULT_CREATOR_COLOR,
   buildRecipientDisplayText,
@@ -14,16 +14,23 @@ import {
 interface InvoiceSheetProps {
   data: InvoiceData;
   catalog?: CatalogProduct[];
+  basicRules?: readonly BasicBesiRule[];
   scale?: number;
 }
 
 export const SHEET_WIDTH_PX = 1122; // 297mm at 96dpi (A4 Landscape width)
 export const SHEET_HEIGHT_PX = 794; // 210mm at 96dpi (A4 Landscape height)
 
-export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProps) {
+export function InvoiceSheet({
+  data,
+  catalog = [],
+  basicRules,
+  scale = 1,
+}: InvoiceSheetProps) {
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
+  const basicContext = { basicPrice: data.basicPrice, basicRules };
   const { effectiveCode, showNormalRow, normalTotal, discountTotal, grandTotal } =
-    resolveInvoiceSummary(data, catalog);
+    resolveInvoiceSummary(data, catalog, basicContext);
   const recipientDisplay = buildRecipientDisplayText(data.recipientDetails, data.district ?? '');
 
   return (
@@ -150,7 +157,7 @@ export function InvoiceSheet({ data, catalog = [], scale = 1 }: InvoiceSheetProp
 
             <tbody>
               {data.items.map((item, idx) => {
-                const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
+                const resolved = resolveItemPricing(item, effectiveCode, modeCatalog, basicContext);
                 const hasQty = item.qty.trim() !== '';
                 const qtyText = formatQtyDisplay(item.qty);
                 const dividerClass =

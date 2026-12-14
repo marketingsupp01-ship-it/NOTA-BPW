@@ -21,18 +21,23 @@ test('deriveUserDisplayLabel prefers displayName and falls back to non-PII email
   assert.equal(deriveUserDisplayLabel(null, null), 'Pengguna');
 });
 
-test('sanitizeInvoiceDataForFirestore strips undefined values and preserves required structure and delivered flags', () => {
+test('sanitizeInvoiceDataForFirestore strips undefined values and preserves required structure, basicPrice, and delivered flags', () => {
   const sample = createSampleInvoice();
   sample.items[0].tierPrices = { '5': '76000', '10': undefined };
   sample.items[0].delivered = true;
   sample.items[1].delivered = false;
+  sample.basicPrice = '  11.000  ';
   const sanitized = sanitizeInvoiceDataForFirestore(sample);
   assert.equal(sanitized.city, undefined);
   assert.equal('city' in sanitized, false);
+  assert.equal(sanitized.basicPrice, '11.000');
   assert.deepEqual(sanitized.items[0].tierPrices, { '5': '76000' });
   assert.equal(sanitized.items[0].delivered, true);
   assert.equal('delivered' in sanitized.items[1], false);
   assert.equal(typeof sanitized.displayOptions.showInvoiceNumber, 'boolean');
+
+  const withoutBasic = sanitizeInvoiceDataForFirestore({ ...sample, basicPrice: '   ' });
+  assert.equal('basicPrice' in withoutBasic, false);
 });
 
 test('mergeSharedAndLocalHistory prioritizes remote records and sorts newest first', () => {

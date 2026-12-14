@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import type { CatalogProduct, TierPriceMap } from '../types/invoice';
+import type { BasicFormula, CatalogProduct, TierPriceMap } from '../types/invoice';
 import {
   createSampleCatalog,
   normalizeDatabaseUnit,
@@ -56,11 +56,32 @@ const NON_SELLING_HEADER_PATTERNS = [
   'qty',
   'stok',
   'berat',
+  'weight',
+  'bobot',
+  'rumus tambahan',
+  'rumus',
+  'tambahan',
+  'basic',
+  'hasil',
   'ongkir',
   'persen',
   '%',
   'ppn',
 ];
+
+const RUMUS_TAMBAHAN_HEADER_PATTERNS = ['rumus tambahan', 'tambahan', 'rumus'];
+const BERAT_HEADER_PATTERNS = ['berat', 'weight', 'bobot'];
+
+function parseDecimalCell(val: unknown): number | undefined {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? val : undefined;
+  }
+  const s = cellToString(val);
+  if (!s) return undefined;
+  const cleaned = s.replace(/\s+/g, '').replace(',', '.');
+  const parsed = Number(cleaned);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
 
 function cellToString(val: unknown): string {
   if (val === null || val === undefined) return '';
@@ -228,6 +249,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       ppnDefaultPrice?: string;
       ppnTierPrices: TierPriceMap;
       dedicatedPpnTiers: Partial<Record<'5' | '10' | '20' | '40', boolean>>;
+      basicFormula?: BasicFormula;
     }
   >();
 
@@ -251,6 +273,8 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     let col10 = -1;
     let col20 = -1;
     let col40 = -1;
+    let extraCol = -1;
+    let weightCol = -1;
     let bestHeaderScore = 0;
     let headerRowTexts: string[] = [];
 
@@ -265,10 +289,22 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       const f20 = findExactTierColumn(row, '20');
       const f40 = findExactTierColumn(row, '40');
       const foundName = findHeaderColumn(row, NAME_HEADER_PATTERNS);
-      const unitExclude = new Set<number>([foundName, f5, f10, f20, f40].filter((x) => x >= 0));
+      const foundExtra = findHeaderColumn(
+        row,
+        RUMUS_TAMBAHAN_HEADER_PATTERNS,
+        new Set([foundName].filter((x) => x >= 0)),
+      );
+      const foundWeight = findHeaderColumn(
+        row,
+        BERAT_HEADER_PATTERNS,
+        new Set([foundName, foundExtra].filter((x) => x >= 0)),
+      );
+      const unitExclude = new Set<number>(
+        [foundName, f5, f10, f20, f40, foundExtra, foundWeight].filter((x) => x >= 0),
+      );
       const foundUnit = findHeaderColumn(row, UNIT_HEADER_PATTERNS, unitExclude);
       const priceExclude = new Set<number>(
-        [foundName, foundUnit, f5, f10, f20, f40].filter((x) => x >= 0),
+        [foundName, foundUnit, f5, f10, f20, f40, foundExtra, foundWeight].filter((x) => x >= 0),
       );
       let foundPrice = findHeaderColumn(row, PRICE_HEADER_PATTERNS, priceExclude, true);
       if (foundPrice === -1) {
@@ -297,6 +333,8 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           col10 = f10;
           col20 = f20;
           col40 = f40;
+          extraCol = foundExtra;
+          weightCol = foundWeight;
           headerRowTexts = row;
         }
       }
@@ -418,6 +456,15 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         }
       }
 
+      // Extract Basic Besi formula (Rumus Tambahan + Berat) if columns are present
+      if (weightCol >= 0) {
+        const parsedWeight = parseDecimalCell(row[weightCol]);
+        if (parsedWeight !== undefined && parsedWeight > 0) {
+          const parsedExtra = extraCol >= 0 ? parseDecimalCell(row[extraCol]) ?? 0 : 0;
+          entry.basicFormula = { extra: parsedExtra, weight: parsedWeight };
+        }
+      }
+
       // Extract single-sheet or explicit multi-tier columns if present
       if (col5 >= 0) {
         const p5 = parsePriceCell(row[col5]);
@@ -459,7 +506,9 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
               idx === col5 ||
               idx === col10 ||
               idx === col20 ||
-              idx === col40
+              idx === col40 ||
+              idx === extraCol ||
+              idx === weightCol
             ) {
               return false;
             }
@@ -537,6 +586,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         defaultPrice: entry.ppnDefaultPrice,
         tierPrices: hasPpnTier ? entry.ppnTierPrices : undefined,
         isPpn: true,
+        ...(entry.basicFormula ? { basicFormula: entry.basicFormula } : {}),
       });
     } else {
       // If the workbook has a non-PPN 'katalog'/'database' sheet with priced items,
@@ -550,6 +600,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
             defaultPrice: entry.ppnDefaultPrice,
             tierPrices: hasPpnTier ? entry.ppnTierPrices : undefined,
             isPpn: true,
+            ...(entry.basicFormula ? { basicFormula: entry.basicFormula } : {}),
           });
         }
         continue;
@@ -564,6 +615,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         ...(entry.nameHasPpn ? { isPpn: true } : {}),
         ...(entry.ppnDefaultPrice ? { ppnDefaultPrice: entry.ppnDefaultPrice } : {}),
         ...(hasPpnTier ? { ppnTierPrices: entry.ppnTierPrices } : {}),
+        ...(entry.basicFormula ? { basicFormula: entry.basicFormula } : {}),
       });
     }
   }

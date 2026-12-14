@@ -9,6 +9,18 @@ export interface TierPriceMap {
   '40'?: string;
 }
 
+export interface BasicFormula {
+  extra: number;
+  weight: number;
+}
+
+export interface BasicBesiRule {
+  id: string;
+  name: string;
+  rumusTambahan: number;
+  berat: number;
+}
+
 export interface CatalogProduct {
   id: string;
   name: string;
@@ -18,6 +30,7 @@ export interface CatalogProduct {
   isPpn?: boolean;
   ppnDefaultPrice?: string;
   ppnTierPrices?: TierPriceMap;
+  basicFormula?: BasicFormula;
 }
 
 export interface InvoiceItem {
@@ -56,6 +69,7 @@ export interface InvoiceData {
   priceCode: PriceTierCode;
   isPpnMode?: boolean;
   ppnPriceCode?: PriceTierCode;
+  basicPrice?: string;
   items: InvoiceItem[];
   subtotalLabel: string;
   totalLabel: string;

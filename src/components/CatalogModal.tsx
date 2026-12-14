@@ -1,31 +1,38 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Calculator,
   Download,
   FileSpreadsheet,
   Link2,
   LogOut,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { CatalogProduct } from '../types/invoice';
+import type { BasicBesiRule, CatalogProduct } from '../types/invoice';
 import { downloadCatalogTemplateXlsx, parseExcelFileToCatalog } from '../utils/catalogExcel';
 import type { GoogleSheetLinkConfig } from '../utils/googleSheets';
 import {
   COMMON_DATABASE_UNITS,
+  calculateBasicBesiPrice,
   formatRupiahNumber,
   isCatalogProductPpnEligible,
   normalizeDatabaseUnit,
   parseNumericInput,
+  resolveEffectiveBasicUnitPrice,
   searchCatalogProducts,
 } from '../utils/invoiceLogic';
 
 interface CatalogModalProps {
   isOpen: boolean;
+  initialTab?: 'catalog' | 'basic';
   products: CatalogProduct[];
+  basicPrice: string;
+  basicRules: BasicBesiRule[];
   isGoogleConnected: boolean;
   hasActiveSyncToken: boolean;
   googleUserEmail: string | null;
@@ -38,6 +45,9 @@ interface CatalogModalProps {
   onUpdateSheetConfig: (patch: Partial<GoogleSheetLinkConfig>) => void;
   onSyncSheetNow: (overrideInput?: string) => void;
   onDisconnectSheet: () => void;
+  onBasicPriceChange: (value: string) => void;
+  onUpdateBasicRules: (rules: BasicBesiRule[]) => void;
+  onResetBasicRules: () => void;
   onClose: () => void;
   onReplaceCatalog: (products: CatalogProduct[]) => void;
   onAddProduct: (product: CatalogProduct) => void;
@@ -47,7 +57,10 @@ interface CatalogModalProps {
 
 export function CatalogModal({
   isOpen,
+  initialTab = 'catalog',
   products,
+  basicPrice,
+  basicRules,
   isGoogleConnected,
   hasActiveSyncToken,
   googleUserEmail,
@@ -60,12 +73,16 @@ export function CatalogModal({
   onUpdateSheetConfig,
   onSyncSheetNow,
   onDisconnectSheet,
+  onBasicPriceChange,
+  onUpdateBasicRules,
+  onResetBasicRules,
   onClose,
   onReplaceCatalog,
   onAddProduct,
   onDeleteProduct,
   onClearCatalog,
 }: CatalogModalProps) {
+  const [activeTab, setActiveTab] = useState<'catalog' | 'basic'>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
   const [newName, setNewName] = useState('');
   const [newUnit, setNewUnit] = useState<string>('PCS');
@@ -74,6 +91,9 @@ export function CatalogModal({
   const [newPrice10, setNewPrice10] = useState('');
   const [newPrice20, setNewPrice20] = useState('');
   const [newPrice40, setNewPrice40] = useState('');
+  const [newRuleName, setNewRuleName] = useState('');
+  const [newRuleExtra, setNewRuleExtra] = useState('');
+  const [newRuleWeight, setNewRuleWeight] = useState('');
   const [importStatus, setImportStatus] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -82,9 +102,21 @@ export function CatalogModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
+
   if (!isOpen) return null;
 
+  const basicPriceNum = parseNumericInput(basicPrice);
   const filteredProducts = searchCatalogProducts(products, searchQuery, { includeUnit: true });
+  const filteredBasicRules = searchQuery.trim()
+    ? basicRules.filter((rule) =>
+        rule.name.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+      )
+    : basicRules;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -164,6 +196,50 @@ export function CatalogModal({
     if (!raw) return '-';
     const n = parseNumericInput(raw);
     return n > 0 ? formatRupiahNumber(n) : '-';
+  };
+
+  const handleAddBasicRule = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newRuleName.trim().toUpperCase();
+    const parsedWeight = Number(newRuleWeight.replace(',', '.'));
+    if (!trimmed || !Number.isFinite(parsedWeight) || parsedWeight <= 0) return;
+    const parsedExtra = Number(newRuleExtra.replace(',', '.'));
+    onUpdateBasicRules([
+      ...basicRules,
+      {
+        id: `besi-custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        rumusTambahan: Number.isFinite(parsedExtra) ? parsedExtra : 0,
+        berat: parsedWeight,
+      },
+    ]);
+    setNewRuleName('');
+    setNewRuleExtra('');
+    setNewRuleWeight('');
+  };
+
+  const handleUpdateRuleField = (
+    id: string,
+    field: 'rumusTambahan' | 'berat',
+    rawValue: string,
+  ) => {
+    const cleaned = rawValue.replace(',', '.').trim();
+    const num = cleaned === '' || cleaned === '-' ? 0 : Number(cleaned);
+    if (!Number.isFinite(num)) return;
+    onUpdateBasicRules(
+      basicRules.map((rule) =>
+        rule.id === id
+          ? {
+              ...rule,
+              [field]: field === 'berat' ? Math.max(0, num) : num,
+            }
+          : rule,
+      ),
+    );
+  };
+
+  const handleDeleteBasicRule = (id: string) => {
+    onUpdateBasicRules(basicRules.filter((rule) => rule.id !== id));
   };
 
   return (
@@ -551,8 +627,66 @@ export function CatalogModal({
           </form>
         </div>
 
-        {/* Search Input */}
-        <div className="px-5 py-3 border-b border-slate-100">
+        {/* Modal Tabs + Search Input */}
+        <div className="px-5 py-3 border-b border-slate-100 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="Tampilan database barang"
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-100 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="tab-catalog-list"
+                aria-selected={activeTab === 'catalog'}
+                onClick={() => setActiveTab('catalog')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'catalog'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Daftar Barang ({products.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="tab-harga-basic"
+                aria-selected={activeTab === 'basic'}
+                onClick={() => setActiveTab('basic')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === 'basic'
+                    ? 'bg-white text-emerald-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Calculator className="w-3.5 h-3.5" aria-hidden="true" />
+                Harga Basic Besi ({basicRules.length})
+                {basicPriceNum > 0 && (
+                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                    Rp {formatRupiahNumber(basicPriceNum)}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {basicPriceNum > 0 && (
+              <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">
+                <span>
+                  Mode Basic Aktif: <strong>Rp {formatRupiahNumber(basicPriceNum)}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onBasicPriceChange('')}
+                  className="underline font-semibold hover:text-emerald-950 cursor-pointer"
+                >
+                  Hapus
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="relative">
             <Search
               className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
@@ -562,16 +696,197 @@ export function CatalogModal({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari barang atau satuan (cth: besi 10, 10 ulir)..."
+              placeholder={
+                activeTab === 'basic'
+                  ? 'Cari nama besi beton (cth: polos 8, ulir 16, ts420)...'
+                  : 'Cari barang atau satuan (cth: besi 10, 10 ulir)...'
+              }
               aria-label="Cari database barang"
               className="w-full rounded-md border border-slate-300 pl-9 pr-3 py-1.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
             />
           </div>
         </div>
 
-        {/* Product List Table */}
+        {/* Body Content */}
         <div className="flex-1 overflow-auto px-5 py-3">
-          {products.length === 0 ? (
+          {activeTab === 'basic' ? (
+            <div className="space-y-3">
+              {/* Basic Input + Formula Explanation */}
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label
+                      htmlFor="modal-basic-price-input"
+                      className="text-xs font-semibold text-emerald-950 whitespace-nowrap"
+                    >
+                      Harga Basic Besi (Rp/kg):
+                    </label>
+                    <input
+                      id="modal-basic-price-input"
+                      data-testid="modal-basic-price-input"
+                      type="text"
+                      inputMode="numeric"
+                      value={basicPrice}
+                      onChange={(e) => onBasicPriceChange(e.target.value)}
+                      placeholder="cth: 11.000 (kosong = normal)"
+                      className="w-56 rounded-md border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-mono-tabular font-semibold text-slate-900 focus:border-emerald-700 focus:outline-none focus:ring-1 focus:ring-emerald-700"
+                    />
+                    {basicPrice.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => onBasicPriceChange('')}
+                        className="rounded-md border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 cursor-pointer whitespace-nowrap"
+                      >
+                        Hapus Basic (Normal)
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onResetBasicRules}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    Reset Default
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Rumus: <strong className="text-slate-900">(Basic + Rumus Tambahan) × Berat</strong>{' '}
+                  (dibulatkan). Saat Harga Basic diisi, semua harga besi menyesuaikan otomatis; saat dihapus, harga kembali normal seperti di database.
+                </p>
+              </div>
+
+              {/* Add Custom Besi Formula Row */}
+              <form onSubmit={handleAddBasicRule} className="grid grid-cols-12 gap-2">
+                <div className="col-span-12 sm:col-span-6">
+                  <label htmlFor="basic-rule-name" className="sr-only">
+                    Nama Besi Beton
+                  </label>
+                  <input
+                    id="basic-rule-name"
+                    type="text"
+                    value={newRuleName}
+                    onChange={(e) => setNewRuleName(e.target.value)}
+                    placeholder="Tambah nama besi (cth: BESI BETON POLOS 19MM X 12M SNI)"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs uppercase text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+                <div className="col-span-5 sm:col-span-2">
+                  <label htmlFor="basic-rule-extra" className="sr-only">
+                    Rumus Tambahan
+                  </label>
+                  <input
+                    id="basic-rule-extra"
+                    type="text"
+                    inputMode="decimal"
+                    value={newRuleExtra}
+                    onChange={(e) => setNewRuleExtra(e.target.value)}
+                    placeholder="Rumus (0)"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+                <div className="col-span-5 sm:col-span-2">
+                  <label htmlFor="basic-rule-weight" className="sr-only">
+                    Berat (kg)
+                  </label>
+                  <input
+                    id="basic-rule-weight"
+                    type="text"
+                    inputMode="decimal"
+                    value={newRuleWeight}
+                    onChange={(e) => setNewRuleWeight(e.target.value)}
+                    placeholder="Berat (kg)"
+                    className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <button
+                    type="submit"
+                    disabled={!newRuleName.trim() || !newRuleWeight.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    Tambah
+                  </button>
+                </div>
+              </form>
+
+              <table
+                data-testid="basic-besi-rules-table"
+                className="w-full border-collapse text-left text-xs"
+              >
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-600 font-semibold">
+                    <th className="py-2 pr-2 w-8">#</th>
+                    <th className="py-2 pr-3">Nama Barang Besi</th>
+                    <th className="py-2 px-2 w-28 text-right">Rumus Tambahan</th>
+                    <th className="py-2 px-2 w-24 text-right">Berat</th>
+                    <th className="py-2 px-2 w-28 text-right bg-emerald-50 text-emerald-900">
+                      Basic
+                    </th>
+                    <th className="py-2 px-2 w-28 text-right">Hasil (Bulat)</th>
+                    <th className="py-2 pl-2 w-9 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredBasicRules.map((rule, index) => {
+                    const hasil = calculateBasicBesiPrice(
+                      basicPriceNum,
+                      rule.rumusTambahan,
+                      rule.berat,
+                    );
+                    return (
+                      <tr key={rule.id} className="hover:bg-slate-50">
+                        <td className="py-2 pr-2 text-slate-400 font-mono-tabular">{index + 1}</td>
+                        <td className="py-2 pr-3 font-medium text-slate-900">{rule.name}</td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step="any"
+                            aria-label={`Rumus tambahan ${rule.name}`}
+                            value={rule.rumusTambahan}
+                            onChange={(e) =>
+                              handleUpdateRuleField(rule.id, 'rumusTambahan', e.target.value)
+                            }
+                            className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right text-xs font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none"
+                          />
+                        </td>
+                        <td className="py-1.5 px-2 text-right">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            aria-label={`Berat ${rule.name}`}
+                            value={rule.berat}
+                            onChange={(e) =>
+                              handleUpdateRuleField(rule.id, 'berat', e.target.value)
+                            }
+                            className="w-20 rounded border border-slate-200 px-1.5 py-1 text-right text-xs font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none"
+                          />
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono-tabular bg-emerald-50/70 text-emerald-900 font-semibold">
+                          {basicPriceNum > 0 ? formatRupiahNumber(basicPriceNum) : '-'}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono-tabular font-bold text-slate-900">
+                          {hasil > 0 ? formatRupiahNumber(hasil) : '0'}
+                        </td>
+                        <td className="py-2 pl-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteBasicRule(rule.id)}
+                            aria-label={`Hapus rumus ${rule.name}`}
+                            className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : products.length === 0 ? (
             <div className="py-10 text-center space-y-2">
               <FileSpreadsheet className="w-8 h-8 text-slate-300 mx-auto" aria-hidden="true" />
               <p className="text-sm font-medium text-slate-700">
@@ -603,6 +918,16 @@ export function CatalogModal({
               <tbody className="divide-y divide-slate-100">
                 {filteredProducts.map((product, index) => {
                   const hasPpn = isCatalogProductPpnEligible(product);
+                  const basicOverride =
+                    basicPriceNum > 0
+                      ? resolveEffectiveBasicUnitPrice(
+                          product.name,
+                          basicPrice,
+                          product,
+                          basicRules,
+                        )
+                      : null;
+                  const basicStr = basicOverride !== null ? String(basicOverride) : undefined;
                   return (
                     <tr key={product.id} className="hover:bg-slate-50">
                       <td className="py-2 pr-2 text-slate-400 font-mono-tabular">{index + 1}</td>
@@ -613,24 +938,41 @@ export function CatalogModal({
                             PPN
                           </span>
                         )}
+                        {basicStr && (
+                          <span className="ml-1.5 inline-block rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                            Basic
+                          </span>
+                        )}
                       </td>
                       <td className="py-2 px-2 text-center font-semibold text-slate-700">
                         {product.unit}
                       </td>
-                      <td className="py-2 px-2 text-right font-mono-tabular text-slate-800">
-                        {formatCellPrice(product.defaultPrice ?? product.ppnDefaultPrice)}
+                      <td
+                        className={`py-2 px-2 text-right font-mono-tabular ${
+                          basicStr ? 'text-emerald-700 font-semibold' : 'text-slate-800'
+                        }`}
+                      >
+                        {formatCellPrice(basicStr ?? product.defaultPrice ?? product.ppnDefaultPrice)}
                       </td>
                       <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                        {formatCellPrice(product.tierPrices?.['5'] ?? product.ppnTierPrices?.['5'])}
+                        {formatCellPrice(
+                          basicStr ?? product.tierPrices?.['5'] ?? product.ppnTierPrices?.['5'],
+                        )}
                       </td>
                       <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                        {formatCellPrice(product.tierPrices?.['10'] ?? product.ppnTierPrices?.['10'])}
+                        {formatCellPrice(
+                          basicStr ?? product.tierPrices?.['10'] ?? product.ppnTierPrices?.['10'],
+                        )}
                       </td>
                       <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                        {formatCellPrice(product.tierPrices?.['20'] ?? product.ppnTierPrices?.['20'])}
+                        {formatCellPrice(
+                          basicStr ?? product.tierPrices?.['20'] ?? product.ppnTierPrices?.['20'],
+                        )}
                       </td>
                       <td className="py-2 px-2 text-right font-mono-tabular text-slate-600">
-                        {formatCellPrice(product.tierPrices?.['40'] ?? product.ppnTierPrices?.['40'])}
+                        {formatCellPrice(
+                          basicStr ?? product.tierPrices?.['40'] ?? product.ppnTierPrices?.['40'],
+                        )}
                       </td>
                       <td className="py-2 pl-2 text-right">
                         <button

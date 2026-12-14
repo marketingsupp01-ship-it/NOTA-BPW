@@ -68,7 +68,7 @@
         },
         "data": {
           "type": "object",
-          "description": "Structured Proforma Invoice payload map including optional isPpnMode and ppnPriceCode pricing mode fields"
+          "description": "Structured Proforma Invoice payload map including optional isPpnMode, ppnPriceCode, and basicPrice pricing mode fields"
         }
       },
       "required": [

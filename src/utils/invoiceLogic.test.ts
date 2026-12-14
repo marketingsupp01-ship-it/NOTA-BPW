@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import {
   ALLOWED_UNITS,
   CREATOR_COLOR_PRESETS,
+  DEFAULT_BASIC_BESI_RULES,
   DEFAULT_CREATOR_COLOR,
   type HistoryRecordEntry,
   REQUIRED_RECIPIENT_NAME_NOTIFICATION,
   buildInvoiceSummaryLabel,
   buildRecipientDisplayText,
+  calculateBasicBesiPrice,
   calculateInvoiceSubtotal,
   calculateInvoiceTotal,
   calculateLineTotal,
@@ -17,6 +19,7 @@ import {
   createSampleCatalog,
   createSampleInvoice,
   finalizeInvoiceToHistory,
+  findBasicBesiRule,
   formatDistrictAddress,
   formatIndonesianDate,
   formatLocationDate,
@@ -33,8 +36,10 @@ import {
   parseNumericInput,
   removeItemFromList,
   resolveAutoTierFromTotal,
+  resolveCatalogWithBasicPrice,
   resolveDeliveredSummary,
   resolveDpCalculation,
+  resolveEffectiveBasicUnitPrice,
   resolveInvoiceSummary,
   resolveItemPricing,
   resolveItemUnit,
@@ -987,6 +992,105 @@ test('toggleItemDeliveredInList, setAllItemsDeliveredInList, and resolveDelivere
   assert.equal(clearedSummary.undeliveredTotal, 8203000);
   assert.equal(clearedSummary.allDelivered, false);
 });
+
+test('calculateBasicBesiPrice matches (Basic + Rumus Tambahan) * Berat rounded to nearest integer', () => {
+  assert.equal(DEFAULT_BASIC_BESI_RULES.length, 14);
+  // At Basic = 0, reference spreadsheet baseline outputs match
+  assert.equal(calculateBasicBesiPrice(0, 600, 2.4), 1440);
+  assert.equal(calculateBasicBesiPrice(0, 100, 4.27), 427);
+  assert.equal(calculateBasicBesiPrice(0, 0, 6.81), 0);
+  assert.equal(calculateBasicBesiPrice(0, 50, 18.9), 945);
+  assert.equal(calculateBasicBesiPrice(0, 50, 26.7), 1335);
+
+  // Positive Basic prices & rounding
+  assert.equal(calculateBasicBesiPrice(11000, 600, 2.4), 27840);
+  assert.equal(calculateBasicBesiPrice(11000, 100, 4.27), 47397);
+  assert.equal(calculateBasicBesiPrice(11000, 0, 6.81), 74910);
+  assert.equal(calculateBasicBesiPrice(10123, 0, 6.81), 68938); // 68937.63 -> 68938
+  assert.equal(calculateBasicBesiPrice(11000, 50, 18.9), 208845);
+});
+
+test('findBasicBesiRule matches exact, sample, and TS420 Besi Beton variants while rejecting non-rebar items', () => {
+  const polos6 = findBasicBesiRule('BESI BETON POLOS 6MM X 12M SNI');
+  assert.deepEqual(polos6, { extra: 600, weight: 2.4 });
+
+  const polos10Sample = findBasicBesiRule('Besi Beton Polos 10mm x 12m');
+  assert.deepEqual(polos10Sample, { extra: 0, weight: 6.81 });
+
+  const ulir16Std = findBasicBesiRule('BESI BETON ULIR 16MM X 12M SNI');
+  assert.deepEqual(ulir16Std, { extra: 0, weight: 18 });
+
+  const ulir16Ts420 = findBasicBesiRule('BESI BETON ULIR 16MM X 12M SNI TS420');
+  assert.deepEqual(ulir16Ts420, { extra: 50, weight: 18.9 });
+
+  assert.equal(findBasicBesiRule('Besi Hollow 4x4'), undefined);
+  assert.equal(findBasicBesiRule('Kawat Bendrat Roll'), undefined);
+  assert.equal(findBasicBesiRule('Triplek Meranti 9mm (122 x 244)'), undefined);
+});
+
+test('resolveItemPricing, resolveInvoiceSummary, and resolveCatalogWithBasicPrice dynamically adjust Besi prices and revert to database prices when Basic is cleared', () => {
+  const catalog = createSampleCatalog();
+  const sample = createSampleInvoice();
+
+  // Active Basic = 11000 -> Besi Beton Polos 10mm (50 qty) becomes 11000 * 6.81 = 74910 -> 3,745,500
+  // Other 4 non-Besi items remain on 5jt tier (2,840,000 + 625,000 + 500,000 + 438,000 = 4,403,000)
+  // Grand total = 3,745,500 + 4,403,000 = 8,148,500
+  const withBasic = { ...sample, basicPrice: '11000' };
+  const besiPricing = resolveItemPricing(sample.items[0], '5', catalog, { basicPrice: '11000' });
+  assert.equal(besiPricing.sheetDisplayUnitPrice, 74910);
+  assert.equal(besiPricing.sheetDisplayLineTotal, 3745500);
+
+  const nonBesiPricing = resolveItemPricing(sample.items[1], '5', catalog, { basicPrice: '11000' });
+  assert.equal(nonBesiPricing.sheetDisplayUnitPrice, 142000);
+
+  const summaryWithBasic = resolveInvoiceSummary(withBasic, catalog);
+  assert.equal(summaryWithBasic.grandTotal, 8148500);
+
+  // Manual price override on Besi item is preserved even when Basic is active
+  const manualBesi = { ...sample.items[0], price: '80000', isManualPrice: true };
+  assert.equal(
+    resolveItemPricing(manualBesi, '5', catalog, { basicPrice: '11000' }).sheetDisplayUnitPrice,
+    80000,
+  );
+  assert.equal(
+    resolveEffectiveBasicUnitPrice(sample.items[0].name, '11.000', catalog[0]),
+    74910,
+  );
+
+  // Catalog projection updates Besi items only and leaves non-Besi intact
+  const projectedCatalog = resolveCatalogWithBasicPrice(catalog, '11000');
+  assert.equal(projectedCatalog[0].defaultPrice, '74910');
+  assert.equal(projectedCatalog[1].defaultPrice, '145000');
+  assert.equal(projectedCatalog[1].tierPrices?.['5'], '142000');
+
+  // Clearing Basic reverts Besi Beton Polos 10mm back to original DB prices (78000 normal / 76000 5jt)
+  const revertedPricing = resolveItemPricing(sample.items[0], '5', catalog, { basicPrice: '' });
+  assert.equal(revertedPricing.normalUnitPrice, 78000);
+  assert.equal(revertedPricing.sheetDisplayUnitPrice, 76000);
+
+  const summaryCleared = resolveInvoiceSummary({ ...sample, basicPrice: '' }, catalog);
+  assert.equal(summaryCleared.grandTotal, 8203000);
+});
+
+test('parseWorkbookSheets extracts rumus tambahan & berat into basicFormula without mistaking hasil/weight as selling price', () => {
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NAMA BARANG', 'SATUAN', 'HARGA KATALOG', 'RUMUS TAMBAHAN', 'BERAT', 'BASIC', 'HASIL'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 'BTG', 31000, 600, 2.4, 0, 1440],
+        ['BESI BETON POLOS 8MM X 12M SNI', 'BTG', 49000, 100, 4.27, 0, 427],
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.products.length, 2);
+  assert.equal(parsed.products[0].defaultPrice, '31000');
+  assert.deepEqual(parsed.products[0].basicFormula, { extra: 600, weight: 2.4 });
+  assert.equal(parsed.products[1].defaultPrice, '49000');
+  assert.deepEqual(parsed.products[1].basicFormula, { extra: 100, weight: 4.27 });
+});
+
 
 
 

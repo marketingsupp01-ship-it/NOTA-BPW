@@ -100,6 +100,10 @@ export function sanitizeInvoiceDataForFirestore(data: InvoiceData): InvoiceData 
     },
   };
 
+  if (typeof data.basicPrice === 'string' && data.basicPrice.trim()) {
+    sanitized.basicPrice = clampStr(data.basicPrice.trim(), 40);
+  }
+
   if (typeof data.city === 'string' && data.city.trim()) {
     sanitized.city = clampStr(data.city, 120);
   }

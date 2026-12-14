@@ -1,4 +1,4 @@
-import type { CatalogProduct, InvoiceData } from '../types/invoice';
+import type { BasicBesiRule, CatalogProduct, InvoiceData } from '../types/invoice';
 import {
   DEFAULT_CREATOR_COLOR,
   buildRecipientDisplayText,
@@ -48,6 +48,7 @@ function wrapTextLines(
 export function renderInvoiceToCanvas(
   data: InvoiceData,
   catalog: CatalogProduct[] = [],
+  basicRules?: readonly BasicBesiRule[],
 ): HTMLCanvasElement | null {
   const width = 1600;
   const height = 1131;
@@ -59,8 +60,9 @@ export function renderInvoiceToCanvas(
 
   const fontFamily = '"Calibri", "Carlito", "Segoe UI", Arial, sans-serif';
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
+  const basicContext = { basicPrice: data.basicPrice, basicRules };
   const { effectiveCode, showNormalRow, normalTotal, discountTotal, grandTotal } =
-    resolveInvoiceSummary(data, catalog);
+    resolveInvoiceSummary(data, catalog, basicContext);
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
@@ -210,7 +212,7 @@ export function renderInvoiceToCanvas(
   let curY = bodyTop + 8;
   measuredRows.forEach((row, idx) => {
     const { item, lines, rowH } = row;
-    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog, basicContext);
     const hasQty = item.qty.trim() !== '';
 
     ctx.fillStyle = '#000000';
@@ -381,8 +383,12 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-export function downloadInvoiceAsPng(data: InvoiceData, catalog: CatalogProduct[] = []): void {
-  const canvas = renderInvoiceToCanvas(data, catalog);
+export function downloadInvoiceAsPng(
+  data: InvoiceData,
+  catalog: CatalogProduct[] = [],
+  basicRules?: readonly BasicBesiRule[],
+): void {
+  const canvas = renderInvoiceToCanvas(data, catalog, basicRules);
   if (!canvas) return;
   triggerCanvasPngDownload(canvas, data);
 }
@@ -394,8 +400,9 @@ export function downloadInvoiceAsPng(data: InvoiceData, catalog: CatalogProduct[
 export async function copyInvoicePngToClipboard(
   data: InvoiceData,
   catalog: CatalogProduct[] = [],
+  basicRules?: readonly BasicBesiRule[],
 ): Promise<'copied' | 'downloaded-fallback'> {
-  const canvas = renderInvoiceToCanvas(data, catalog);
+  const canvas = renderInvoiceToCanvas(data, catalog, basicRules);
   if (!canvas) {
     throw new Error('Gagal membuat canvas nota');
   }

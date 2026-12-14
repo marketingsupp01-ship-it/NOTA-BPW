@@ -6,6 +6,7 @@ import { HistoryModal } from './components/HistoryModal';
 import { InvoiceSheet, SHEET_HEIGHT_PX, SHEET_WIDTH_PX } from './components/InvoiceSheet';
 import type {
   AttentionLine,
+  BasicBesiRule,
   CatalogProduct,
   InvoiceData,
   InvoiceItem,
@@ -33,6 +34,7 @@ import {
   REQUIRED_RECIPIENT_NAME_NOTIFICATION,
   buildInvoiceSummaryLabel,
   commitItemToList,
+  createDefaultBasicBesiRules,
   createDefaultInvoice,
   createSampleCatalog,
   createSampleInvoice,
@@ -43,6 +45,7 @@ import {
   isRecipientNameValid,
   normalizeDatabaseUnit,
   normalizePriceCode,
+  parseNumericInput,
   removeItemFromList,
   resolveInvoiceSummary,
   setAllItemsDeliveredInList,
@@ -74,6 +77,8 @@ const GSHEET_CONFIG_STORAGE_KEY = 'proforma_gsheet_config_v1';
 const CREATOR_COLOR_STORAGE_KEY = 'proforma_creator_color_v1';
 const DP_INPUT_STORAGE_KEY = 'proforma_dp_input_v1';
 const SYNCED_HISTORY_IDS_KEY = 'proforma_synced_history_ids_v1';
+const BASIC_PRICE_STORAGE_KEY = 'proforma_basic_price_v1';
+const BASIC_BESI_RULES_STORAGE_KEY = 'proforma_basic_besi_rules_v1';
 
 const DEFAULT_SHEET_CONFIG: GoogleSheetLinkConfig = {
   spreadsheetInput: '',
@@ -93,6 +98,7 @@ function catalogSignature(products: CatalogProduct[]): string {
       isPpn: Boolean(p.isPpn),
       ppnDefaultPrice: p.ppnDefaultPrice ?? '',
       ppnTierPrices: p.ppnTierPrices ?? null,
+      basicFormula: p.basicFormula ?? null,
     })),
   );
 }
@@ -105,6 +111,8 @@ function normalizeLoadedInvoice(parsed: InvoiceData, syncDate = false): InvoiceD
       ? `${legacyCity}, ${rawDate}`
       : parsed.dateText;
 
+  const trimmedBasic = typeof parsed.basicPrice === 'string' ? parsed.basicPrice.trim() : '';
+
   return {
     ...parsed,
     dateText: syncDate ? syncDateTextToToday(mergedDate) : mergedDate,
@@ -116,6 +124,7 @@ function normalizeLoadedInvoice(parsed: InvoiceData, syncDate = false): InvoiceD
     isPpnMode: Boolean(parsed.isPpnMode),
     ppnPriceCode:
       parsed.ppnPriceCode === undefined ? 'AUTO' : normalizePriceCode(parsed.ppnPriceCode),
+    ...(trimmedBasic ? { basicPrice: trimmedBasic } : {}),
     items: parsed.items.map((item) => ({
       ...item,
       unit: normalizeDatabaseUnit(item.unit),
@@ -144,18 +153,62 @@ function savePreferredCreatorColor(color?: string): void {
   }
 }
 
+function loadPreferredBasicPrice(): string {
+  try {
+    return localStorage.getItem(BASIC_PRICE_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function savePreferredBasicPrice(basicPrice?: string): void {
+  try {
+    const trimmed = basicPrice?.trim() ?? '';
+    if (trimmed) {
+      localStorage.setItem(BASIC_PRICE_STORAGE_KEY, trimmed);
+    } else {
+      localStorage.removeItem(BASIC_PRICE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadBasicBesiRules(): BasicBesiRule[] {
+  try {
+    const raw = localStorage.getItem(BASIC_BESI_RULES_STORAGE_KEY);
+    if (!raw) return createDefaultBasicBesiRules();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return createDefaultBasicBesiRules();
+    }
+    const valid = parsed
+      .filter((r) => r && typeof r.name === 'string' && r.name.trim())
+      .map((r, idx) => ({
+        id: String(r.id || `besi-rule-${idx}`),
+        name: String(r.name).trim(),
+        rumusTambahan: Number.isFinite(Number(r.rumusTambahan)) ? Number(r.rumusTambahan) : 0,
+        berat: Number.isFinite(Number(r.berat)) && Number(r.berat) > 0 ? Number(r.berat) : 1,
+      }));
+    return valid.length > 0 ? valid : createDefaultBasicBesiRules();
+  } catch {
+    return createDefaultBasicBesiRules();
+  }
+}
+
 function loadInitialInvoice(): InvoiceData {
   const preferredColor = loadPreferredCreatorColor();
+  const preferredBasic = loadPreferredBasicPrice();
   try {
     const raw = localStorage.getItem(ACTIVE_STORAGE_KEY);
-    if (!raw) return createDefaultInvoice(new Date(), preferredColor);
+    if (!raw) return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
     const parsed = JSON.parse(raw) as InvoiceData;
     if (!parsed || !Array.isArray(parsed.items) || parsed.items.length === 0) {
-      return createDefaultInvoice(new Date(), preferredColor);
+      return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
     }
     return normalizeLoadedInvoice(parsed, true);
   } catch {
-    return createDefaultInvoice(new Date(), preferredColor);
+    return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
   }
 }
 
@@ -197,6 +250,16 @@ function loadCatalogProducts(): CatalogProduct[] {
         ...(item.ppnDefaultPrice ? { ppnDefaultPrice: String(item.ppnDefaultPrice) } : {}),
         ...(item.ppnTierPrices && typeof item.ppnTierPrices === 'object'
           ? { ppnTierPrices: item.ppnTierPrices }
+          : {}),
+        ...(item.basicFormula &&
+        typeof item.basicFormula === 'object' &&
+        Number(item.basicFormula.weight) > 0
+          ? {
+              basicFormula: {
+                extra: Number(item.basicFormula.extra) || 0,
+                weight: Number(item.basicFormula.weight),
+              },
+            }
           : {}),
       }));
     if (normalized.some(hasCatalogProductPrice)) {
@@ -271,8 +334,10 @@ export default function App() {
   const [editingHistoryId, setEditingHistoryId] = useState<string | null>(loadEditingHistoryId);
   const [dpInput, setDpInput] = useState<string>(loadDpInput);
   const [catalog, setCatalog] = useState<CatalogProduct[]>(loadCatalogProducts);
+  const [basicRules, setBasicRules] = useState<BasicBesiRule[]>(loadBasicBesiRules);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
+  const [catalogInitialTab, setCatalogInitialTab] = useState<'catalog' | 'basic'>('catalog');
   const [isPreviewOnly, setIsPreviewOnly] = useState(false);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('preview');
   const [zoomMode, setZoomMode] = useState<'fit' | '75' | '100'>('fit');
@@ -332,6 +397,9 @@ export default function App() {
     }
     if (next.creatorColor !== invoice.creatorColor) {
       savePreferredCreatorColor(next.creatorColor);
+    }
+    if (next.basicPrice !== invoice.basicPrice) {
+      savePreferredBasicPrice(next.basicPrice);
     }
     if (isRecipientNameValid(next)) {
       setRecipientNameError(null);
@@ -469,7 +537,18 @@ export default function App() {
     }
   }, [dpInput]);
 
-  const summary = resolveInvoiceSummary(invoice, catalog);
+  useEffect(() => {
+    try {
+      localStorage.setItem(BASIC_BESI_RULES_STORAGE_KEY, JSON.stringify(basicRules));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [basicRules]);
+
+  const summary = resolveInvoiceSummary(invoice, catalog, {
+    basicPrice: invoice.basicPrice,
+    basicRules,
+  });
 
   const syncRecordToFirestore = useCallback(
     (record: SavedInvoiceRecord, errorMessage = 'Gagal menyimpan nota ke riwayat bersama.') => {
@@ -641,8 +720,9 @@ export default function App() {
     setDpInput('');
     setRecipientNameError(null);
     const keptColor = invoice.creatorColor || loadPreferredCreatorColor();
+    const keptBasic = invoice.basicPrice ?? loadPreferredBasicPrice();
     savePreferredCreatorColor(keptColor);
-    setInvoice(createDefaultInvoice(new Date(), keptColor));
+    setInvoice(createDefaultInvoice(new Date(), keptColor, keptBasic));
     setFeedbackMessage('Membuat nota baru');
   };
 
@@ -1001,7 +1081,7 @@ export default function App() {
 
   const handleDownloadPng = () => {
     if (!requireRecipientName()) return;
-    downloadInvoiceAsPng(invoice, catalog);
+    downloadInvoiceAsPng(invoice, catalog, basicRules);
     setFeedbackMessage('PNG horizontal berhasil diunduh');
   };
 
@@ -1014,7 +1094,7 @@ export default function App() {
     const hadContent = hasInvoiceContent(snapshotInvoice);
 
     try {
-      const copyResult = await copyInvoicePngToClipboard(snapshotInvoice, catalog);
+      const copyResult = await copyInvoicePngToClipboard(snapshotInvoice, catalog, basicRules);
       const finalized = finalizeInvoiceToHistory(
         historyRef.current,
         editingHistoryId,
@@ -1039,7 +1119,10 @@ export default function App() {
       }
       isAutoDateRef.current = true;
       savePreferredCreatorColor(finalized.nextInvoice.creatorColor);
-      setInvoice(finalized.nextInvoice);
+      const keptBasic = snapshotInvoice.basicPrice?.trim() || loadPreferredBasicPrice().trim();
+      setInvoice(
+        keptBasic ? { ...finalized.nextInvoice, basicPrice: keptBasic } : finalized.nextInvoice,
+      );
       setDpInput('');
 
       if (copyResult === 'copied') {
@@ -1071,7 +1154,10 @@ export default function App() {
         <nav aria-label="Aksi dokumen" className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
           <button
             type="button"
-            onClick={() => setIsCatalogOpen(true)}
+            onClick={() => {
+              setCatalogInitialTab('catalog');
+              setIsCatalogOpen(true);
+            }}
             className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Database Barang ({catalog.length})
@@ -1158,7 +1244,10 @@ export default function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsCatalogOpen(true)}
+            onClick={() => {
+              setCatalogInitialTab('catalog');
+              setIsCatalogOpen(true);
+            }}
             className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 whitespace-nowrap"
           >
             Database
@@ -1181,6 +1270,7 @@ export default function App() {
             <EditorPanel
               data={invoice}
               catalog={catalog}
+              basicRules={basicRules}
               dpInput={dpInput}
               editingHistoryLabel={
                 editingHistoryId
@@ -1193,7 +1283,14 @@ export default function App() {
               }
               onDpChange={setDpInput}
               onStartNewNota={handleResetTemplate}
-              onOpenCatalog={() => setIsCatalogOpen(true)}
+              onOpenCatalog={() => {
+                setCatalogInitialTab('catalog');
+                setIsCatalogOpen(true);
+              }}
+              onOpenBasicConfig={() => {
+                setCatalogInitialTab('basic');
+                setIsCatalogOpen(true);
+              }}
               onChange={handleInvoiceChange}
               onCommitItem={handleCommitItem}
               onRemoveItem={handleRemoveItem}
@@ -1252,6 +1349,19 @@ export default function App() {
                   </>
                 );
               })()}
+              {parseNumericInput(invoice.basicPrice ?? '') > 0 && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300">
+                    ·
+                  </span>
+                  <span
+                    data-testid="preview-basic-badge"
+                    className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-semibold text-emerald-800 whitespace-nowrap"
+                  >
+                    Basic Besi: Rp {formatRupiahNumber(parseNumericInput(invoice.basicPrice ?? ''))}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true" className="text-slate-300">
                 /
               </span>
@@ -1366,7 +1476,12 @@ export default function App() {
               ref={stageRef}
               className="flex-1 min-h-0 overflow-auto p-6 pb-16 flex items-center justify-center"
             >
-              <InvoiceSheet data={invoice} catalog={catalog} scale={activeScale} />
+              <InvoiceSheet
+                data={invoice}
+                catalog={catalog}
+                basicRules={basicRules}
+                scale={activeScale}
+              />
             </div>
 
             <div className="absolute bottom-4 right-5 z-20 no-print">
@@ -1388,7 +1503,10 @@ export default function App() {
 
       <CatalogModal
         isOpen={isCatalogOpen}
+        initialTab={catalogInitialTab}
         products={catalog}
+        basicPrice={invoice.basicPrice ?? ''}
+        basicRules={basicRules}
         isGoogleConnected={isGoogleSignedIn}
         hasActiveSyncToken={hasSheetsAccessToken}
         googleUserEmail={googleUserEmail}
@@ -1401,6 +1519,19 @@ export default function App() {
         onUpdateSheetConfig={handleUpdateSheetConfig}
         onSyncSheetNow={(overrideInput) => void syncGoogleSheet(overrideInput, false)}
         onDisconnectSheet={handleDisconnectSheet}
+        onBasicPriceChange={(value) => {
+          if (value.trim() === '') {
+            const { basicPrice: _removed, ...rest } = invoice;
+            handleInvoiceChange(rest);
+          } else {
+            handleInvoiceChange({ ...invoice, basicPrice: value });
+          }
+        }}
+        onUpdateBasicRules={setBasicRules}
+        onResetBasicRules={() => {
+          setBasicRules(createDefaultBasicBesiRules());
+          setFeedbackMessage('Rumus & berat besi dikembalikan ke default');
+        }}
         onClose={() => setIsCatalogOpen(false)}
         onReplaceCatalog={(products) => handleReplaceCatalog(products, false)}
         onAddProduct={handleAddCatalogProduct}

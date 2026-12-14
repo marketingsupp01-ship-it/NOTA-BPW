@@ -1,6 +1,8 @@
 import type {
   AllowedUnit,
   AttentionLine,
+  BasicBesiRule,
+  BasicFormula,
   CatalogProduct,
   InvoiceData,
   InvoiceItem,
@@ -232,6 +234,7 @@ export function createDefaultAttentionLines(): AttentionLine[] {
 export function createDefaultInvoice(
   now: Date = new Date(),
   creatorColor: string = DEFAULT_CREATOR_COLOR,
+  basicPrice = '',
 ): InvoiceData {
   return {
     id: `default-proforma-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -245,6 +248,7 @@ export function createDefaultInvoice(
     priceCode: 'AUTO',
     isPpnMode: false,
     ppnPriceCode: 'AUTO',
+    ...(basicPrice.trim() ? { basicPrice: basicPrice.trim() } : {}),
     items: [createEmptyItem('1')],
     subtotalLabel: 'HARGA NORMAL',
     totalLabel: 'TOTAL',
@@ -624,6 +628,137 @@ export function getCatalogProductsForMode(
     });
 }
 
+export const DEFAULT_BASIC_BESI_RULES: readonly BasicBesiRule[] = [
+  { id: 'besi-polos-6', name: 'BESI BETON POLOS 6MM X 12M SNI', rumusTambahan: 600, berat: 2.4 },
+  { id: 'besi-polos-8', name: 'BESI BETON POLOS 8MM X 12M SNI', rumusTambahan: 100, berat: 4.27 },
+  { id: 'besi-polos-10', name: 'BESI BETON POLOS 10MM X 12M SNI', rumusTambahan: 0, berat: 6.81 },
+  { id: 'besi-polos-12', name: 'BESI BETON POLOS 12MM X 12M SNI', rumusTambahan: 0, berat: 9.95 },
+  { id: 'besi-polos-14', name: 'BESI BETON POLOS 14MM X 12M SNI', rumusTambahan: 0, berat: 13.68 },
+  { id: 'besi-polos-16', name: 'BESI BETON POLOS 16MM X 12M SNI', rumusTambahan: 0, berat: 18 },
+  { id: 'besi-ulir-10', name: 'BESI BETON ULIR 10MM X 12M SNI', rumusTambahan: 0, berat: 6.81 },
+  { id: 'besi-ulir-13', name: 'BESI BETON ULIR 13MM X 12M SNI', rumusTambahan: 0, berat: 11.75 },
+  { id: 'besi-ulir-16', name: 'BESI BETON ULIR 16MM X 12M SNI', rumusTambahan: 0, berat: 18 },
+  { id: 'besi-ulir-19', name: 'BESI BETON ULIR 19MM X 12M SNI', rumusTambahan: 0, berat: 25.6 },
+  { id: 'besi-ulir-10-ts420', name: 'BESI BETON ULIR 10MM X 12M SNI TS420', rumusTambahan: 0, berat: 7.4 },
+  { id: 'besi-ulir-13-ts420', name: 'BESI BETON ULIR 13MM X 12M SNI TS420', rumusTambahan: 0, berat: 12.5 },
+  { id: 'besi-ulir-16-ts420', name: 'BESI BETON ULIR 16MM X 12M SNI TS420', rumusTambahan: 50, berat: 18.9 },
+  { id: 'besi-ulir-19-ts420', name: 'BESI BETON ULIR 19MM X 12M SNI TS420', rumusTambahan: 50, berat: 26.7 },
+] as const;
+
+export function createDefaultBasicBesiRules(): BasicBesiRule[] {
+  return DEFAULT_BASIC_BESI_RULES.map((rule) => ({ ...rule }));
+}
+
+export function extractBesiBetonSignature(rawName: string): string | null {
+  const upper = rawName.toUpperCase().replace(/\s+/g, ' ').trim();
+  if (!upper.includes('BESI')) return null;
+  if (/\b(?:HOLLOW|SIKU|STRIP|PLAT|NAKO|WIREMESH|CNP|UNP|WF|H-?BEAM|PIPA|BENDRAT)\b/.test(upper)) {
+    return null;
+  }
+  const typeMatch = upper.match(/\b(POLOS|ULIR)\b/);
+  if (!typeMatch) return null;
+  const variant = typeMatch[1];
+
+  const sizeMatch =
+    upper.match(/\b(\d{1,2})\s*MM\b/) ??
+    upper.match(/\b(?:POLOS|ULIR)\s+(\d{1,2})\b/);
+  if (!sizeMatch) return null;
+  const diameter = sizeMatch[1];
+  const isTs420 = /\bTS\s*-?\s*420\b/.test(upper);
+
+  return `${variant}-${diameter}-${isTs420 ? 'TS420' : 'STD'}`;
+}
+
+export function findBasicBesiRule(
+  itemName: string,
+  catalogMatch?: CatalogProduct,
+  basicRules: readonly BasicBesiRule[] = DEFAULT_BASIC_BESI_RULES,
+): BasicFormula | undefined {
+  if (catalogMatch?.basicFormula && catalogMatch.basicFormula.weight > 0) {
+    return catalogMatch.basicFormula;
+  }
+
+  const normName = normalizeProductName(itemName);
+  if (!normName) return undefined;
+
+  const exactRule = basicRules.find((r) => normalizeProductName(r.name) === normName && r.berat > 0);
+  if (exactRule) {
+    return { extra: exactRule.rumusTambahan, weight: exactRule.berat };
+  }
+
+  const targetSig = extractBesiBetonSignature(itemName);
+  if (!targetSig) return undefined;
+
+  const sigRule = basicRules.find(
+    (r) => r.berat > 0 && extractBesiBetonSignature(r.name) === targetSig,
+  );
+  if (sigRule) {
+    return { extra: sigRule.rumusTambahan, weight: sigRule.berat };
+  }
+
+  return undefined;
+}
+
+export function calculateBasicBesiPrice(
+  basicPrice: number,
+  rumusTambahan: number,
+  berat: number,
+): number {
+  if (!Number.isFinite(berat) || berat <= 0) return 0;
+  const safeBasic = Number.isFinite(basicPrice) && basicPrice > 0 ? basicPrice : 0;
+  const safeExtra = Number.isFinite(rumusTambahan) ? rumusTambahan : 0;
+  if (safeBasic === 0 && safeExtra === 0) return 0;
+  const raw = Number(((safeBasic + safeExtra) * berat).toFixed(6));
+  return Math.max(0, Math.round(raw));
+}
+
+export function resolveEffectiveBasicUnitPrice(
+  itemName: string,
+  basicPriceRaw: string | number | undefined,
+  catalogMatch?: CatalogProduct,
+  basicRules: readonly BasicBesiRule[] = DEFAULT_BASIC_BESI_RULES,
+): number | null {
+  const basicPrice = parseNumericInput(basicPriceRaw ?? '');
+  if (basicPrice <= 0) return null;
+  const rule = findBasicBesiRule(itemName, catalogMatch, basicRules);
+  if (!rule) return null;
+  const computed = calculateBasicBesiPrice(basicPrice, rule.extra, rule.weight);
+  return computed > 0 ? computed : null;
+}
+
+export function resolveCatalogWithBasicPrice(
+  catalog: CatalogProduct[],
+  basicPriceRaw: string | number | undefined,
+  basicRules: readonly BasicBesiRule[] = DEFAULT_BASIC_BESI_RULES,
+): CatalogProduct[] {
+  const basicPrice = parseNumericInput(basicPriceRaw ?? '');
+  if (basicPrice <= 0) return catalog;
+
+  return catalog.map((product) => {
+    const rule = findBasicBesiRule(product.name, product, basicRules);
+    if (!rule) return product;
+    const computed = calculateBasicBesiPrice(basicPrice, rule.extra, rule.weight);
+    if (computed <= 0) return product;
+    const computedStr = String(computed);
+    return {
+      ...product,
+      defaultPrice: computedStr,
+      tierPrices: undefined,
+      ...(product.isPpn || product.ppnDefaultPrice || product.ppnTierPrices
+        ? {
+            ppnDefaultPrice: computedStr,
+            ppnTierPrices: undefined,
+          }
+        : {}),
+    };
+  });
+}
+
+export interface BasicPricingContext {
+  basicPrice?: string | number;
+  basicRules?: readonly BasicBesiRule[];
+}
+
 export function getActiveInvoicePriceCode(
   data: Pick<InvoiceData, 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
 ): PriceTierCode {
@@ -638,21 +773,30 @@ export function getActiveInvoicePriceCode(
  * If active price code is 'AUTO', checks the normal subtotal against thresholds 5jt / 10jt / 20jt / 40jt.
  */
 export function resolveEffectivePriceCode(
-  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode' | 'basicPrice'>,
   catalog: CatalogProduct[] = [],
+  basicContext?: BasicPricingContext,
 ): '' | '5' | '10' | '20' | '40' | 'TB' {
   const rawCode = getActiveInvoicePriceCode(data);
   if (rawCode !== 'AUTO') {
     return rawCode;
   }
 
+  const effectiveBasicRaw = basicContext?.basicPrice ?? data.basicPrice;
+  const rules = basicContext?.basicRules ?? DEFAULT_BASIC_BESI_RULES;
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
   let normalTotal = 0;
   for (const item of data.items) {
     const match = findCatalogMatch(item.name, modeCatalog);
-    const unitPrice = item.price.trim()
-      ? parseNumericInput(item.price)
-      : parseNumericInput(match?.defaultPrice ?? '');
+    const basicUnit = !item.isManualPrice
+      ? resolveEffectiveBasicUnitPrice(item.name, effectiveBasicRaw, match, rules)
+      : null;
+    const unitPrice =
+      basicUnit !== null
+        ? basicUnit
+        : item.price.trim()
+          ? parseNumericInput(item.price)
+          : parseNumericInput(match?.defaultPrice ?? '');
     const qty = parseNumericInput(item.qty);
     if (qty > 0 && unitPrice > 0) {
       normalTotal += Math.round(qty * unitPrice);
@@ -666,9 +810,33 @@ export function resolveItemPricing(
   item: InvoiceItem,
   effectiveCode: '' | '5' | '10' | '20' | '40' | 'TB',
   catalog: CatalogProduct[] = [],
+  basicContext?: BasicPricingContext,
 ): ResolvedItemPricing {
   const catalogMatch = findCatalogMatch(item.name, catalog);
   const isManual = Boolean(item.isManualPrice);
+  const basicUnit =
+    !isManual && basicContext?.basicPrice !== undefined
+      ? resolveEffectiveBasicUnitPrice(
+          item.name,
+          basicContext.basicPrice,
+          catalogMatch,
+          basicContext.basicRules ?? DEFAULT_BASIC_BESI_RULES,
+        )
+      : null;
+
+  if (basicUnit !== null) {
+    const qty = parseNumericInput(item.qty);
+    const lineTotal = qty > 0 ? Math.round(qty * basicUnit) : 0;
+    return {
+      normalUnitPrice: basicUnit,
+      tierUnitPrice: basicUnit,
+      sheetDisplayUnitPrice: basicUnit,
+      sheetDisplayLineTotal: lineTotal,
+      normalLineTotal: lineTotal,
+      tierLineTotal: lineTotal,
+      hasAnyPrice: true,
+    };
+  }
 
   const manualOrCatalogPrice = isManual
     ? parseNumericInput(item.price)
@@ -725,16 +893,21 @@ export interface ResolvedInvoiceSummary {
 }
 
 export function resolveInvoiceSummary(
-  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode' | 'basicPrice'>,
   catalog: CatalogProduct[] = [],
+  basicContext?: BasicPricingContext,
 ): ResolvedInvoiceSummary {
+  const effectiveBasicContext: BasicPricingContext = {
+    basicPrice: basicContext?.basicPrice ?? data.basicPrice,
+    basicRules: basicContext?.basicRules ?? DEFAULT_BASIC_BESI_RULES,
+  };
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
-  const effectiveCode = resolveEffectivePriceCode(data, catalog);
+  const effectiveCode = resolveEffectivePriceCode(data, catalog, effectiveBasicContext);
   let normalTotal = 0;
   let grandTotal = 0;
 
   for (const item of data.items) {
-    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog, effectiveBasicContext);
     normalTotal += resolved.normalLineTotal;
     grandTotal += resolved.tierLineTotal;
   }
@@ -789,11 +962,16 @@ export interface ResolvedDeliveredSummary {
 }
 
 export function resolveDeliveredSummary(
-  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode'>,
+  data: Pick<InvoiceData, 'items' | 'priceCode' | 'isPpnMode' | 'ppnPriceCode' | 'basicPrice'>,
   catalog: CatalogProduct[] = [],
+  basicContext?: BasicPricingContext,
 ): ResolvedDeliveredSummary {
+  const effectiveBasicContext: BasicPricingContext = {
+    basicPrice: basicContext?.basicPrice ?? data.basicPrice,
+    basicRules: basicContext?.basicRules ?? DEFAULT_BASIC_BESI_RULES,
+  };
   const modeCatalog = getCatalogProductsForMode(catalog, Boolean(data.isPpnMode));
-  const effectiveCode = resolveEffectivePriceCode(data, catalog);
+  const effectiveCode = resolveEffectivePriceCode(data, catalog, effectiveBasicContext);
   const populated = data.items.filter((item) => !isInvoiceItemEmpty(item));
 
   let deliveredCount = 0;
@@ -801,7 +979,7 @@ export function resolveDeliveredSummary(
   let undeliveredTotal = 0;
 
   for (const item of populated) {
-    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog);
+    const resolved = resolveItemPricing(item, effectiveCode, modeCatalog, effectiveBasicContext);
     if (item.delivered) {
       deliveredCount += 1;
       deliveredTotal += resolved.sheetDisplayLineTotal;
