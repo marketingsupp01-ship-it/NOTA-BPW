@@ -1,6 +1,8 @@
 import * as XLSX from 'xlsx';
-import type { BasicFormula, CatalogProduct, TierPriceMap } from '../types/invoice';
+import type { BasicBesiRule, BasicFormula, CatalogProduct, TierPriceMap } from '../types/invoice';
 import {
+  DEFAULT_BASIC_BESI_RULES,
+  calculateBasicBesiPrice,
   createSampleCatalog,
   normalizeDatabaseUnit,
   normalizeProductName,
@@ -9,6 +11,9 @@ import {
 
 export interface CatalogImportResult {
   products: CatalogProduct[];
+  basicRules: BasicBesiRule[];
+  sheetBasicPrice?: string;
+  hasCustomBasicSheet: boolean;
   skippedRows: number;
   invalidUnitCount: number;
   detectedSheets: string[];
@@ -71,6 +76,8 @@ const NON_SELLING_HEADER_PATTERNS = [
 
 const RUMUS_TAMBAHAN_HEADER_PATTERNS = ['rumus tambahan', 'tambahan', 'rumus'];
 const BERAT_HEADER_PATTERNS = ['berat', 'weight', 'bobot'];
+const BASIC_VALUE_HEADER_PATTERNS = ['harga basic', 'basic'];
+const HASIL_HEADER_PATTERNS = ['hasil'];
 
 function parseDecimalCell(val: unknown): number | undefined {
   if (typeof val === 'number') {
@@ -158,7 +165,7 @@ function findExactTierColumn(headers: string[], tier: '5' | '10' | '20' | '40'):
   return bestIdx;
 }
 
-type SheetRole = 'satuan' | 'katalog' | '5' | '10' | '20' | '40' | 'generic';
+type SheetRole = 'satuan' | 'katalog' | '5' | '10' | '20' | '40' | 'basic' | 'generic';
 
 export interface SheetClassification {
   role: SheetRole;
@@ -173,6 +180,14 @@ export function classifySheetInfo(sheetName: string): SheetClassification {
   const baseRaw = rawLower.replace(/\bppn\b/gi, ' ').replace(/ppn/gi, ' ').trim();
   const base = normalized.replace(/ppn/g, '');
 
+  if (
+    base === 'custom' ||
+    base.includes('custom') ||
+    base === 'basic' ||
+    base === 'hargabasic'
+  ) {
+    return { role: 'basic', isPpnSheet };
+  }
   if (base.includes('satuan') || base === 'unit') {
     return { role: 'satuan', isPpnSheet };
   }
@@ -231,7 +246,14 @@ function isPureRowNumber(val: unknown): boolean {
  */
 export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportResult {
   if (!Array.isArray(sheets) || sheets.length === 0) {
-    return { products: [], skippedRows: 0, invalidUnitCount: 0, detectedSheets: [] };
+    return {
+      products: [],
+      basicRules: [],
+      hasCustomBasicSheet: false,
+      skippedRows: 0,
+      invalidUnitCount: 0,
+      detectedSheets: [],
+    };
   }
 
   const productMap = new Map<
@@ -253,6 +275,10 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     }
   >();
 
+  const customRulesMap = new Map<string, BasicBesiRule>();
+  let hasCustomBasicSheet = false;
+  let sheetBasicPrice: string | undefined;
+
   let skippedRows = 0;
   let invalidUnitCount = 0;
   const detectedSheets: string[] = [];
@@ -264,6 +290,9 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
 
     const { role, isPpnSheet } = classifySheetInfo(sheet.sheetName);
     detectedSheets.push(sheet.sheetName);
+    if (role === 'basic') {
+      hasCustomBasicSheet = true;
+    }
 
     let headerRowIndex = -1;
     let nameCol = 0;
@@ -275,6 +304,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     let col40 = -1;
     let extraCol = -1;
     let weightCol = -1;
+    let basicCol = -1;
     let bestHeaderScore = 0;
     let headerRowTexts: string[] = [];
 
@@ -299,12 +329,35 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
         BERAT_HEADER_PATTERNS,
         new Set([foundName, foundExtra].filter((x) => x >= 0)),
       );
+      const foundBasic = findHeaderColumn(
+        row,
+        BASIC_VALUE_HEADER_PATTERNS,
+        new Set([foundName, foundExtra, foundWeight].filter((x) => x >= 0)),
+      );
+      const foundHasil = findHeaderColumn(
+        row,
+        HASIL_HEADER_PATTERNS,
+        new Set([foundName, foundExtra, foundWeight, foundBasic].filter((x) => x >= 0)),
+      );
       const unitExclude = new Set<number>(
-        [foundName, f5, f10, f20, f40, foundExtra, foundWeight].filter((x) => x >= 0),
+        [foundName, f5, f10, f20, f40, foundExtra, foundWeight, foundBasic, foundHasil].filter(
+          (x) => x >= 0,
+        ),
       );
       const foundUnit = findHeaderColumn(row, UNIT_HEADER_PATTERNS, unitExclude);
       const priceExclude = new Set<number>(
-        [foundName, foundUnit, f5, f10, f20, f40, foundExtra, foundWeight].filter((x) => x >= 0),
+        [
+          foundName,
+          foundUnit,
+          f5,
+          f10,
+          f20,
+          f40,
+          foundExtra,
+          foundWeight,
+          foundBasic,
+          foundHasil,
+        ].filter((x) => x >= 0),
       );
       let foundPrice = findHeaderColumn(row, PRICE_HEADER_PATTERNS, priceExclude, true);
       if (foundPrice === -1) {
@@ -312,7 +365,19 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       }
 
       const distinctMatchedCols = new Set(
-        [foundName, foundUnit, foundPrice, f5, f10, f20, f40].filter((x) => x >= 0),
+        [
+          foundName,
+          foundUnit,
+          foundPrice,
+          f5,
+          f10,
+          f20,
+          f40,
+          foundExtra,
+          foundWeight,
+          foundBasic,
+          foundHasil,
+        ].filter((x) => x >= 0),
       ).size;
 
       if (distinctMatchedCols > 0) {
@@ -321,12 +386,29 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           (nonEmptyCols >= 2 ? 10 : 0) +
           distinctMatchedCols * 3 +
           (foundName >= 0 ? 2 : 0) +
-          (foundPrice >= 0 || f5 >= 0 || f10 >= 0 || f20 >= 0 || f40 >= 0 ? 2 : 0);
+          (foundPrice >= 0 || f5 >= 0 || f10 >= 0 || f20 >= 0 || f40 >= 0 ? 2 : 0) +
+          (foundExtra >= 0 && foundWeight >= 0 ? 4 : 0);
 
         if (score > bestHeaderScore) {
           bestHeaderScore = score;
           headerRowIndex = r;
-          nameCol = foundName !== -1 ? foundName : 0;
+          if (foundName !== -1) {
+            nameCol = foundName;
+          } else {
+            const firstDataAfterHeader = rows
+              .slice(r + 1)
+              .find((dr) => Array.isArray(dr) && dr.some((c) => cellToString(c) !== ''));
+            if (
+              firstDataAfterHeader &&
+              isPureRowNumber(firstDataAfterHeader[0]) &&
+              cellToString(firstDataAfterHeader[1]) &&
+              ![foundUnit, foundPrice, f5, f10, f20, f40, foundExtra, foundWeight, foundBasic, foundHasil].includes(1)
+            ) {
+              nameCol = 1;
+            } else {
+              nameCol = 0;
+            }
+          }
           unitCol = foundUnit;
           priceCol = foundPrice;
           col5 = f5;
@@ -335,6 +417,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
           col40 = f40;
           extraCol = foundExtra;
           weightCol = foundWeight;
+          basicCol = foundBasic;
           headerRowTexts = row;
         }
       }
@@ -343,7 +426,19 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     // Positional fallback if no explicit header row exists
     if (headerRowIndex === -1) {
       const firstNonEmpty = rows.find((r) => Array.isArray(r) && r.some((c) => cellToString(c) !== ''));
-      if (firstNonEmpty && isPureRowNumber(firstNonEmpty[0]) && cellToString(firstNonEmpty[1])) {
+      if (role === 'basic') {
+        if (firstNonEmpty && isPureRowNumber(firstNonEmpty[0]) && cellToString(firstNonEmpty[1])) {
+          nameCol = 1;
+          extraCol = 2;
+          weightCol = 3;
+          basicCol = 4;
+        } else {
+          nameCol = 0;
+          extraCol = 1;
+          weightCol = 2;
+          basicCol = 3;
+        }
+      } else if (firstNonEmpty && isPureRowNumber(firstNonEmpty[0]) && cellToString(firstNonEmpty[1])) {
         // Sheet starts with [No, Nama Barang, ...]
         nameCol = 1;
         unitCol = 2;
@@ -361,14 +456,35 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       const row = rows[r];
       if (!Array.isArray(row)) continue;
 
+      if (role === 'basic' && basicCol >= 0 && !sheetBasicPrice) {
+        const parsedSheetBasic = parsePriceCell(row[basicCol]);
+        if (parsedSheetBasic) {
+          sheetBasicPrice = parsedSheetBasic;
+        }
+      }
+
       const rawName = cellToString(row[nameCol]).replace(/\s+/g, ' ');
       if (!rawName) {
         const hasOtherData = row.some((c) => cellToString(c) !== '');
-        if (hasOtherData) skippedRows++;
+        if (hasOtherData && role !== 'basic') skippedRows++;
         continue;
       }
 
       const key = normalizeProductName(rawName);
+
+      if (role === 'basic') {
+        const parsedWeight = weightCol >= 0 ? parseDecimalCell(row[weightCol]) : undefined;
+        if (parsedWeight !== undefined && parsedWeight > 0) {
+          const parsedExtra = extraCol >= 0 ? (parseDecimalCell(row[extraCol]) ?? 0) : 0;
+          customRulesMap.set(key, {
+            id: `sheet-besi-${customRulesMap.size + 1}`,
+            name: rawName,
+            rumusTambahan: parsedExtra,
+            berat: parsedWeight,
+          });
+        }
+        continue;
+      }
       const nameHasPpn = /\bppn\b/i.test(rawName);
       let entry = productMap.get(key);
       if (!entry) {
@@ -535,6 +651,17 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
   }
 
   const entries = Array.from(productMap.values());
+  if (customRulesMap.size > 0) {
+    for (const entry of entries) {
+      const customRule = customRulesMap.get(normalizeProductName(entry.name));
+      if (customRule && !entry.basicFormula) {
+        entry.basicFormula = {
+          extra: customRule.rumusTambahan,
+          weight: customRule.berat,
+        };
+      }
+    }
+  }
   const workbookHasAnyPricedEntry = entries.some(
     (entry) =>
       Boolean(entry.defaultPrice) ||
@@ -620,7 +747,15 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
     }
   }
 
-  return { products, skippedRows, invalidUnitCount, detectedSheets };
+  return {
+    products,
+    basicRules: Array.from(customRulesMap.values()),
+    ...(sheetBasicPrice ? { sheetBasicPrice } : {}),
+    hasCustomBasicSheet,
+    skippedRows,
+    invalidUnitCount,
+    detectedSheets,
+  };
 }
 
 export function parseCatalogRows(rows: unknown[][], sheetName = 'katalog'): CatalogImportResult {
@@ -677,6 +812,20 @@ export function downloadCatalogTemplateXlsx(): void {
     wsTier['!cols'] = [{ wch: 36 }, { wch: 16 }];
     XLSX.utils.book_append_sheet(workbook, wsTier, `${tier}jt`);
   });
+
+  const customRows = [
+    ['NAMA BARANG', 'Rumus Tambahan', 'Berat', 'Basic', 'Hasil'],
+    ...DEFAULT_BASIC_BESI_RULES.map((rule) => [
+      rule.name,
+      rule.rumusTambahan || '',
+      rule.berat,
+      '',
+      calculateBasicBesiPrice(0, rule.rumusTambahan, rule.berat),
+    ]),
+  ];
+  const wsCustom = XLSX.utils.aoa_to_sheet(customRows);
+  wsCustom['!cols'] = [{ wch: 38 }, { wch: 16 }, { wch: 10 }, { wch: 14 }, { wch: 14 }];
+  XLSX.utils.book_append_sheet(workbook, wsCustom, 'CUSTOM');
 
   XLSX.writeFile(workbook, 'template-database-barang-multi-sheet.xlsx');
 }

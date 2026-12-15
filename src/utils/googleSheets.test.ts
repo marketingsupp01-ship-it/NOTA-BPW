@@ -159,3 +159,38 @@ test('mapBatchGetResponseToCatalog skips hidden/filtered rows in Google Sheets',
   );
 });
 
+test('mapBatchGetResponseToCatalog reads sheet CUSTOM specifically for Harga Basic Besi rules and optional Basic price', () => {
+  const result = mapBatchGetResponseToCatalog(
+    'sheet-id-1234567890',
+    'Database Harga Toko Bangunan',
+    ['katalog', 'CUSTOM'],
+    [
+      {
+        values: [
+          ['NAMA BARANG', 'SATUAN', 'HARGA'],
+          ['BESI BETON POLOS 6MM X 12M SNI', 'BTG', 31000],
+        ],
+      },
+      {
+        values: [
+          ['', 'Rumus Tambahan', 'Berat', 'Basic', 'Hasil'],
+          ['BESI BETON POLOS 6MM X 12M SNI', 600, 2.4, 11200, 28320],
+          ['BESI BETON POLOS 8MM X 12M SNI', 100, 4.27, 11200, 48251],
+        ],
+      },
+    ],
+  );
+
+  assert.equal(result.importResult.products.length, 1);
+  assert.equal(result.importResult.hasCustomBasicSheet, true);
+  assert.equal(result.importResult.sheetBasicPrice, '11200');
+  assert.equal(result.importResult.basicRules.length, 2);
+  assert.deepEqual(result.importResult.basicRules[1], {
+    id: 'sheet-besi-2',
+    name: 'BESI BETON POLOS 8MM X 12M SNI',
+    rumusTambahan: 100,
+    berat: 4.27,
+  });
+});
+
+

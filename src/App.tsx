@@ -79,6 +79,7 @@ const DP_INPUT_STORAGE_KEY = 'proforma_dp_input_v1';
 const SYNCED_HISTORY_IDS_KEY = 'proforma_synced_history_ids_v1';
 const BASIC_PRICE_STORAGE_KEY = 'proforma_basic_price_v1';
 const BASIC_BESI_RULES_STORAGE_KEY = 'proforma_basic_besi_rules_v1';
+const BASIC_SOURCE_LABEL_KEY = 'proforma_basic_source_v1';
 
 const DEFAULT_SHEET_CONFIG: GoogleSheetLinkConfig = {
   spreadsheetInput: '',
@@ -99,6 +100,16 @@ function catalogSignature(products: CatalogProduct[]): string {
       ppnDefaultPrice: p.ppnDefaultPrice ?? '',
       ppnTierPrices: p.ppnTierPrices ?? null,
       basicFormula: p.basicFormula ?? null,
+    })),
+  );
+}
+
+function basicRulesSignature(rules: BasicBesiRule[]): string {
+  return JSON.stringify(
+    rules.map((r) => ({
+      name: r.name,
+      rumusTambahan: r.rumusTambahan,
+      berat: r.berat,
     })),
   );
 }
@@ -193,6 +204,15 @@ function loadBasicBesiRules(): BasicBesiRule[] {
     return valid.length > 0 ? valid : createDefaultBasicBesiRules();
   } catch {
     return createDefaultBasicBesiRules();
+  }
+}
+
+function loadBasicSourceLabel(): string | null {
+  try {
+    const raw = localStorage.getItem(BASIC_SOURCE_LABEL_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -335,6 +355,7 @@ export default function App() {
   const [dpInput, setDpInput] = useState<string>(loadDpInput);
   const [catalog, setCatalog] = useState<CatalogProduct[]>(loadCatalogProducts);
   const [basicRules, setBasicRules] = useState<BasicBesiRule[]>(loadBasicBesiRules);
+  const [basicSourceLabel, setBasicSourceLabel] = useState<string | null>(loadBasicSourceLabel);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
   const [catalogInitialTab, setCatalogInitialTab] = useState<'catalog' | 'basic'>('catalog');
@@ -364,6 +385,9 @@ export default function App() {
   const isSyncingRef = useRef(false);
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
+  const basicRulesRef = useRef(basicRules);
+  basicRulesRef.current = basicRules;
+  const lastSheetBasicPriceRef = useRef<string>('');
   const historyRef = useRef(history);
   historyRef.current = history;
   const syncedRemoteIdsRef = useRef<Set<string>>(loadSyncedRemoteIds());
@@ -544,6 +568,18 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [basicRules]);
+
+  useEffect(() => {
+    try {
+      if (basicSourceLabel) {
+        localStorage.setItem(BASIC_SOURCE_LABEL_KEY, basicSourceLabel);
+      } else {
+        localStorage.removeItem(BASIC_SOURCE_LABEL_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [basicSourceLabel]);
 
   const summary = resolveInvoiceSummary(invoice, catalog, {
     basicPrice: invoice.basicPrice,
@@ -822,6 +858,32 @@ export default function App() {
     }
   }, []);
 
+  const applyImportedBasicData = useCallback(
+    (rules: BasicBesiRule[], sheetBasicPrice?: string, hasCustomSheet = false) => {
+      if (rules.length > 0) {
+        basicRulesRef.current = rules;
+        setBasicRules(rules);
+        setBasicSourceLabel('Sheet CUSTOM');
+      }
+      if (hasCustomSheet) {
+        const nextSheetBasic = sheetBasicPrice?.trim() ?? '';
+        const prevSheetBasic = lastSheetBasicPriceRef.current;
+        if (nextSheetBasic && nextSheetBasic !== prevSheetBasic) {
+          savePreferredBasicPrice(nextSheetBasic);
+          setInvoice((prev) => ({ ...prev, basicPrice: nextSheetBasic }));
+        } else if (!nextSheetBasic && prevSheetBasic !== '') {
+          savePreferredBasicPrice('');
+          setInvoice((prev) => {
+            const { basicPrice: _removed, ...rest } = prev;
+            return rest;
+          });
+        }
+        lastSheetBasicPriceRef.current = nextSheetBasic;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     try {
       localStorage.setItem(GSHEET_CONFIG_STORAGE_KEY, JSON.stringify(sheetConfig));
@@ -905,18 +967,29 @@ export default function App() {
         }
 
         const nextProducts = result.importResult.products;
-        if (nextProducts.length === 0) {
+        const nextBasicRules = result.importResult.basicRules;
+        const hasCustomSheet = result.importResult.hasCustomBasicSheet;
+        if (nextProducts.length === 0 && nextBasicRules.length === 0) {
           if (!silent) {
             setSheetStatus({
               type: 'error',
-              text: 'Spreadsheet terbaca, tetapi belum ditemukan baris barang. Pastikan ada kolom NAMA BARANG pada tab sheet.',
+              text: 'Spreadsheet terbaca, tetapi belum ditemukan baris barang atau sheet CUSTOM. Pastikan ada kolom NAMA BARANG atau sheet CUSTOM untuk Harga Basic.',
             });
           }
           return;
         }
 
         setPrivateSheetNeedsAuth(false);
-        const changed = catalogSignature(catalogRef.current) !== catalogSignature(nextProducts);
+        const catalogChanged =
+          nextProducts.length > 0 &&
+          catalogSignature(catalogRef.current) !== catalogSignature(nextProducts);
+        const basicRulesChanged =
+          nextBasicRules.length > 0 &&
+          basicRulesSignature(basicRulesRef.current) !== basicRulesSignature(nextBasicRules);
+        const nextSheetBasic = result.importResult.sheetBasicPrice?.trim() ?? '';
+        const sheetBasicChanged =
+          hasCustomSheet && nextSheetBasic !== lastSheetBasicPriceRef.current;
+
         const nowIso = new Date().toISOString();
         setSheetConfig((prev) => ({
           ...prev,
@@ -926,22 +999,39 @@ export default function App() {
           lastSyncedAt: nowIso,
         }));
 
-        if (changed || !silent) {
-          handleReplaceCatalog(nextProducts, silent && !changed);
-          if (changed && silent) {
-            setFeedbackMessage(
-              `Database otomatis diperbarui dari Google Sheets (${nextProducts.length} item)`,
-            );
-          }
+        if (nextProducts.length > 0 && (catalogChanged || !silent)) {
+          handleReplaceCatalog(nextProducts, silent && !catalogChanged);
+        }
+        if (
+          (nextBasicRules.length > 0 && (basicRulesChanged || !silent)) ||
+          sheetBasicChanged
+        ) {
+          applyImportedBasicData(
+            nextBasicRules,
+            result.importResult.sheetBasicPrice,
+            hasCustomSheet,
+          );
         }
 
+        if (silent && (catalogChanged || basicRulesChanged || sheetBasicChanged)) {
+          const customNote =
+            basicRulesChanged || sheetBasicChanged ? ' & sheet CUSTOM Harga Basic' : '';
+          setFeedbackMessage(
+            `Database otomatis diperbarui dari Google Sheets (${nextProducts.length} item${customNote})`,
+          );
+        }
+
+        const customInfo =
+          nextBasicRules.length > 0
+            ? ` · ${nextBasicRules.length} besi CUSTOM`
+            : '';
         const warning =
           result.importResult.invalidUnitCount > 0
             ? ` — ${result.importResult.invalidUnitCount} satuan disesuaikan ke PCS`
             : '';
         setSheetStatus({
           type: 'success',
-          text: `Tersinkron dengan "${result.spreadsheetTitle}" (${nextProducts.length} barang · Sheet: ${result.importResult.detectedSheets.join(', ')})${warning}.`,
+          text: `Tersinkron dengan "${result.spreadsheetTitle}" (${nextProducts.length} barang${customInfo} · Sheet: ${result.importResult.detectedSheets.join(', ')})${warning}.`,
         });
       } catch (err) {
         if (err instanceof GoogleSheetsAuthExpiredError) {
@@ -960,7 +1050,13 @@ export default function App() {
         setIsSyncingSheet(false);
       }
     },
-    [googleUserEmail, handleReplaceCatalog, sheetConfig.spreadsheetId, sheetConfig.spreadsheetInput],
+    [
+      applyImportedBasicData,
+      googleUserEmail,
+      handleReplaceCatalog,
+      sheetConfig.spreadsheetId,
+      sheetConfig.spreadsheetInput,
+    ],
   );
 
   // Automatic background sync (runs immediately, every 15s + when returning to tab)
@@ -1527,11 +1623,17 @@ export default function App() {
             handleInvoiceChange({ ...invoice, basicPrice: value });
           }
         }}
-        onUpdateBasicRules={setBasicRules}
+        onUpdateBasicRules={(rules) => {
+          setBasicRules(rules);
+          setBasicSourceLabel(null);
+        }}
         onResetBasicRules={() => {
           setBasicRules(createDefaultBasicBesiRules());
+          setBasicSourceLabel(null);
           setFeedbackMessage('Rumus & berat besi dikembalikan ke default');
         }}
+        basicSourceLabel={basicSourceLabel}
+        onImportBasicRules={applyImportedBasicData}
         onClose={() => setIsCatalogOpen(false)}
         onReplaceCatalog={(products) => handleReplaceCatalog(products, false)}
         onAddProduct={handleAddCatalogProduct}

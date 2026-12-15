@@ -48,6 +48,12 @@ interface CatalogModalProps {
   onBasicPriceChange: (value: string) => void;
   onUpdateBasicRules: (rules: BasicBesiRule[]) => void;
   onResetBasicRules: () => void;
+  basicSourceLabel?: string | null;
+  onImportBasicRules?: (
+    rules: BasicBesiRule[],
+    sheetBasicPrice?: string,
+    hasCustomSheet?: boolean,
+  ) => void;
   onClose: () => void;
   onReplaceCatalog: (products: CatalogProduct[]) => void;
   onAddProduct: (product: CatalogProduct) => void;
@@ -76,6 +82,8 @@ export function CatalogModal({
   onBasicPriceChange,
   onUpdateBasicRules,
   onResetBasicRules,
+  basicSourceLabel = null,
+  onImportBasicRules,
   onClose,
   onReplaceCatalog,
   onAddProduct,
@@ -125,16 +133,29 @@ export function CatalogModal({
     setImportStatus(null);
     try {
       const result = await parseExcelFileToCatalog(file);
-      if (result.products.length === 0) {
+      if (result.products.length === 0 && result.basicRules.length === 0) {
         setImportStatus({
           type: 'error',
-          text: 'Tidak ada baris barang yang terbaca. Pastikan file memiliki sheet satuan/katalog/5jt/10jt/20jt/40jt dengan kolom NAMA BARANG.',
+          text: 'Tidak ada baris barang atau sheet CUSTOM yang terbaca. Pastikan file memiliki sheet satuan/katalog/5jt/10jt/20jt/40jt atau sheet CUSTOM untuk Harga Basic.',
         });
       } else {
-        onReplaceCatalog(result.products);
+        if (result.products.length > 0) {
+          onReplaceCatalog(result.products);
+        }
+        if (result.basicRules.length > 0 || result.hasCustomBasicSheet) {
+          onImportBasicRules?.(
+            result.basicRules,
+            result.sheetBasicPrice,
+            result.hasCustomBasicSheet,
+          );
+        }
         const sheetInfo =
           result.detectedSheets.length > 0
             ? ` (Sheet terbaca: ${result.detectedSheets.join(', ')})`
+            : '';
+        const customInfo =
+          result.basicRules.length > 0
+            ? ` · ${result.basicRules.length} item Harga Basic (CUSTOM)`
             : '';
         const warning =
           result.invalidUnitCount > 0
@@ -142,7 +163,7 @@ export function CatalogModal({
             : '';
         setImportStatus({
           type: 'success',
-          text: `Berhasil memuat ${result.products.length} barang dari "${file.name}"${sheetInfo}${warning}.`,
+          text: `Berhasil memuat ${result.products.length} barang${customInfo} dari "${file.name}"${sheetInfo}${warning}.`,
         });
       }
     } catch {
@@ -261,8 +282,9 @@ export function CatalogModal({
               <strong className="text-slate-700">katalog</strong>,{' '}
               <strong className="text-slate-700">5jt</strong>,{' '}
               <strong className="text-slate-700">10jt</strong>,{' '}
-              <strong className="text-slate-700">20jt</strong>, dan{' '}
-              <strong className="text-slate-700">40jt</strong> (satuan otomatis mengikuti isi database).
+              <strong className="text-slate-700">20jt</strong>,{' '}
+              <strong className="text-slate-700">40jt</strong>, dan{' '}
+              <strong className="text-emerald-800">CUSTOM</strong> (khusus Harga Basic Besi).
             </p>
           </div>
           <button
@@ -474,7 +496,7 @@ export function CatalogModal({
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                Unduh Template 6-Sheet
+                Unduh Template (+CUSTOM)
               </button>
             </div>
 
@@ -750,10 +772,21 @@ export function CatalogModal({
                     Reset Default
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-600">
-                  Rumus: <strong className="text-slate-900">(Basic + Rumus Tambahan) × Berat</strong>{' '}
-                  (dibulatkan). Saat Harga Basic diisi, semua harga besi menyesuaikan otomatis; saat dihapus, harga kembali normal seperti di database.
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <p>
+                    Rumus: <strong className="text-slate-900">(Basic + Rumus Tambahan) × Berat</strong>{' '}
+                    (dibulatkan). Data diambil otomatis dari sheet{' '}
+                    <strong className="text-emerald-900">CUSTOM</strong> pada spreadsheet bila tersedia.
+                  </p>
+                  {basicSourceLabel && (
+                    <span
+                      data-testid="basic-source-badge"
+                      className="rounded bg-white border border-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 shrink-0"
+                    >
+                      Sumber: {basicSourceLabel}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Add Custom Besi Formula Row */}

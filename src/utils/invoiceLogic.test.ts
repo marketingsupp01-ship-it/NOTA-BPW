@@ -1091,6 +1091,65 @@ test('parseWorkbookSheets extracts rumus tambahan & berat into basicFormula with
   assert.deepEqual(parsed.products[1].basicFormula, { extra: 100, weight: 4.27 });
 });
 
+test('parseWorkbookSheets parses dedicated sheet CUSTOM strictly for Harga Basic rules without polluting products or units', () => {
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'CUSTOM',
+      rows: [
+        ['', 'Rumus Tambahan', 'Berat', 'Basic', 'Hasil'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 600, 2.4, '', 1440],
+        ['BESI BETON POLOS 8MM X 12M SNI', 100, 4.27, '', 427],
+        ['BESI BETON POLOS 10MM X 12M SNI', '', 6.81, '', 0],
+        ['BESI BETON ULIR 19MM X 12M SNI TS420', 50, 26.7, '', 1335],
+      ],
+    },
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NAMA BARANG', 'SATUAN', 'HARGA'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 'BTG', 31000],
+        ['BESI BETON POLOS 10MM X 12M SNI', 'BTG', 78000],
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.hasCustomBasicSheet, true);
+  assert.equal(parsed.sheetBasicPrice, undefined);
+  assert.equal(parsed.invalidUnitCount, 0);
+  assert.equal(parsed.products.length, 2);
+  assert.deepEqual(parsed.products[0].basicFormula, { extra: 600, weight: 2.4 });
+  assert.deepEqual(parsed.products[1].basicFormula, { extra: 0, weight: 6.81 });
+  assert.equal(parsed.basicRules.length, 4);
+  assert.deepEqual(parsed.basicRules[0], {
+    id: 'sheet-besi-1',
+    name: 'BESI BETON POLOS 6MM X 12M SNI',
+    rumusTambahan: 600,
+    berat: 2.4,
+  });
+  assert.deepEqual(parsed.basicRules[3], {
+    id: 'sheet-besi-4',
+    name: 'BESI BETON ULIR 19MM X 12M SNI TS420',
+    rumusTambahan: 50,
+    berat: 26.7,
+  });
+
+  // When Basic column in sheet CUSTOM is filled (e.g. 11500), sheetBasicPrice is extracted too
+  const withBasicFilled = parseWorkbookSheets([
+    {
+      sheetName: 'CUSTOM',
+      rows: [
+        ['NAMA BARANG', 'Rumus Tambahan', 'Berat', 'Basic', 'Hasil'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 600, 2.4, 11500, 29040],
+      ],
+    },
+  ]);
+  assert.equal(withBasicFilled.hasCustomBasicSheet, true);
+  assert.equal(withBasicFilled.products.length, 0);
+  assert.equal(withBasicFilled.basicRules.length, 1);
+  assert.equal(withBasicFilled.sheetBasicPrice, '11500');
+});
+
+
 
 
 
