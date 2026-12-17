@@ -367,7 +367,9 @@ export default function App() {
   const [isCopyingPng, setIsCopyingPng] = useState(false);
 
   const [isGoogleSignedIn, setIsGoogleSignedIn] = useState(false);
-  const [hasSheetsAccessToken, setHasSheetsAccessToken] = useState(false);
+  const [hasSheetsAccessToken, setHasSheetsAccessToken] = useState<boolean>(() =>
+    Boolean(getInMemoryAccessToken()),
+  );
   const [privateSheetNeedsAuth, setPrivateSheetNeedsAuth] = useState(false);
   const [googleUserEmail, setGoogleUserEmail] = useState<string | null>(null);
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
@@ -897,6 +899,10 @@ export default function App() {
       setIsGoogleSignedIn(authState.isSignedIn);
       setHasSheetsAccessToken(authState.hasActiveSyncToken);
       setGoogleUserEmail(authState.userLabel);
+      if (authState.hasActiveSyncToken) {
+        setPrivateSheetNeedsAuth(false);
+        setSheetStatus((prev) => (prev?.type === 'error' ? null : prev));
+      }
     });
   }, []);
 
@@ -1127,6 +1133,7 @@ export default function App() {
     await googleSignOut();
     setIsGoogleSignedIn(false);
     setHasSheetsAccessToken(false);
+    setPrivateSheetNeedsAuth(false);
     setGoogleUserEmail(null);
     setSheetStatus(null);
   };

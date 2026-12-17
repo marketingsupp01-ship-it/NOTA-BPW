@@ -11,9 +11,13 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  GOOGLE_TOKEN_STORAGE_KEY,
   buildGoogleProviderParams,
+  parseStoredGoogleToken,
   resolveGoogleAuthState,
+  serializeStoredGoogleToken,
   type GoogleAuthUiState,
+  type StoredGoogleToken,
 } from './googleAuthHelpers';
 
 export const SHEETS_SCOPES = [
@@ -28,6 +32,56 @@ void setPersistence(auth, browserLocalPersistence).catch(() => {
   // Fallback safely if persistent IndexedDB storage is restricted
 });
 
+function clearPersistedToken(): void {
+  try {
+    sessionStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+  try {
+    localStorage.removeItem(GOOGLE_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+function readPersistedToken(expectedUid?: string | null): StoredGoogleToken | null {
+  let rawSession: string | null = null;
+  let rawLocal: string | null = null;
+  try {
+    rawSession = sessionStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+  } catch {
+    rawSession = null;
+  }
+  try {
+    rawLocal = localStorage.getItem(GOOGLE_TOKEN_STORAGE_KEY);
+  } catch {
+    rawLocal = null;
+  }
+
+  const parsed =
+    parseStoredGoogleToken(rawSession, expectedUid) ??
+    parseStoredGoogleToken(rawLocal, expectedUid);
+  if (!parsed && (rawSession || rawLocal)) {
+    clearPersistedToken();
+  }
+  return parsed;
+}
+
+function persistToken(token: StoredGoogleToken): void {
+  const serialized = serializeStoredGoogleToken(token);
+  try {
+    sessionStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage quota errors
+  }
+  try {
+    localStorage.setItem(GOOGLE_TOKEN_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function createGoogleProvider(loginHint?: string | null): GoogleAuthProvider {
   const nextProvider = new GoogleAuthProvider();
   for (const scope of SHEETS_SCOPES) {
@@ -38,23 +92,29 @@ function createGoogleProvider(loginHint?: string | null): GoogleAuthProvider {
 }
 
 let isSigningIn = false;
-let cachedAccessToken: string | null = null;
+let cachedTokenEntry: StoredGoogleToken | null = readPersistedToken();
 
 export function initGoogleAuth(
   onAuthStateChange?: (state: GoogleAuthUiState, user: User | null) => void,
 ): () => void {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (!user) {
-      cachedAccessToken = null;
+      cachedTokenEntry = null;
+      clearPersistedToken();
+    } else if (!cachedTokenEntry || cachedTokenEntry.uid !== user.uid) {
+      cachedTokenEntry = readPersistedToken(user.uid);
     }
-    if (isSigningIn && !cachedAccessToken) {
+
+    if (isSigningIn && !cachedTokenEntry) {
       return;
     }
+
+    const hasValidToken = Boolean(user && cachedTokenEntry);
     const nextState = resolveGoogleAuthState({
       hasFirebaseUser: Boolean(user),
       userEmail: user?.email,
       displayName: user?.displayName,
-      hasAccessToken: Boolean(user && cachedAccessToken),
+      hasAccessToken: hasValidToken,
     });
     onAuthStateChange?.(nextState, user);
   });
@@ -73,7 +133,12 @@ export async function googleSignInForSheets(loginHint?: string | null): Promise<
     if (!credential?.accessToken) {
       throw new Error('Token akses Google Sheets tidak ditemukan');
     }
-    cachedAccessToken = credential.accessToken;
+    const entry: StoredGoogleToken = {
+      accessToken: credential.accessToken,
+      uid: result.user.uid,
+    };
+    cachedTokenEntry = entry;
+    persistToken(entry);
     return { user: result.user, accessToken: credential.accessToken };
   } finally {
     isSigningIn = false;
@@ -81,14 +146,28 @@ export async function googleSignInForSheets(loginHint?: string | null): Promise<
 }
 
 export function getInMemoryAccessToken(): string | null {
-  return cachedAccessToken;
+  const currentUid = auth.currentUser?.uid ?? null;
+  if (!cachedTokenEntry) {
+    cachedTokenEntry = readPersistedToken(currentUid);
+  }
+  if (!cachedTokenEntry) {
+    return null;
+  }
+  if (currentUid && cachedTokenEntry.uid !== currentUid) {
+    cachedTokenEntry = null;
+    clearPersistedToken();
+    return null;
+  }
+  return cachedTokenEntry.accessToken;
 }
 
 export function clearInMemoryAccessToken(): void {
-  cachedAccessToken = null;
+  cachedTokenEntry = null;
+  clearPersistedToken();
 }
 
 export async function googleSignOut(): Promise<void> {
-  cachedAccessToken = null;
+  cachedTokenEntry = null;
+  clearPersistedToken();
   await signOut(auth);
 }
