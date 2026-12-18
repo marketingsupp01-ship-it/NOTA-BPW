@@ -39,6 +39,7 @@ export interface InvoiceItem {
   unit: string;
   qty: string;
   price: string;
+  manualPrice?: string;
   tierPrices?: TierPriceMap;
   isManualPrice?: boolean;
   delivered?: boolean;

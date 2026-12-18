@@ -56,6 +56,7 @@ interface DraftItemState {
   unit: string;
   qty: string;
   price: string;
+  manualPrice: string;
   tierPrices?: TierPriceMap;
   isManualPrice: boolean;
   isManualUnit: boolean;
@@ -66,6 +67,7 @@ const EMPTY_DRAFT: DraftItemState = {
   unit: '',
   qty: '',
   price: '',
+  manualPrice: '',
   tierPrices: undefined,
   isManualPrice: false,
   isManualUnit: false,
@@ -269,6 +271,7 @@ export function EditorPanel({
       name: product.name,
       unit: product.unit,
       price: product.defaultPrice ?? '',
+      manualPrice: '',
       tierPrices: product.tierPrices,
       isManualPrice: false,
       isManualUnit: false,
@@ -285,15 +288,20 @@ export function EditorPanel({
   const handleCommitDraft = () => {
     clearBlurTimeout();
     const hasContent =
-      draft.name.trim() !== '' || draft.qty.trim() !== '' || draft.price.trim() !== '';
+      draft.name.trim() !== '' ||
+      draft.qty.trim() !== '' ||
+      draft.price.trim() !== '' ||
+      draft.manualPrice.trim() !== '';
     if (!hasContent) return;
 
     const match = findCatalogMatch(draft.name, modeCatalog);
+    const cleanManual = draft.manualPrice.trim();
     const payload: Omit<InvoiceItem, 'id'> = {
       name: draft.name.trim(),
       unit: (draft.isManualUnit ? draft.unit : '') || match?.unit || draft.unit || '',
       qty: draft.qty.trim(),
       price: draft.isManualPrice ? draft.price.trim() : draft.price.trim() || match?.defaultPrice || '',
+      ...(cleanManual ? { manualPrice: cleanManual } : {}),
       tierPrices: draft.isManualPrice ? undefined : (draft.tierPrices ?? match?.tierPrices),
       isManualPrice: draft.isManualPrice,
     };
@@ -324,6 +332,7 @@ export function EditorPanel({
       unit: resolvedUnit,
       qty: item.qty,
       price: item.price || match?.defaultPrice || '',
+      manualPrice: item.manualPrice ?? '',
       tierPrices: item.isManualPrice ? undefined : (item.tierPrices ?? match?.tierPrices),
       isManualPrice: Boolean(item.isManualPrice),
       isManualUnit: Boolean(
@@ -389,6 +398,7 @@ export function EditorPanel({
       unit: draft.unit,
       qty: draft.qty,
       price: draft.price,
+      manualPrice: draft.manualPrice,
       tierPrices: draft.isManualPrice ? undefined : (draft.tierPrices ?? draftCatalogMatch?.tierPrices),
       isManualPrice: draft.isManualPrice,
     },
@@ -396,6 +406,12 @@ export function EditorPanel({
     modeCatalog,
     basicContext,
   );
+  const draftHasManualPrice =
+    draft.manualPrice.trim() !== '' && parseNumericInput(draft.manualPrice) > 0;
+  const draftManualDiscountTotal =
+    draftHasManualPrice && draftResolved.normalLineTotal > draftResolved.tierLineTotal
+      ? draftResolved.normalLineTotal - draftResolved.tierLineTotal
+      : 0;
 
   return (
     <aside
@@ -1083,7 +1099,7 @@ export function EditorPanel({
             </div>
 
             <div className="grid grid-cols-12 gap-2 items-end">
-              <div className="col-span-3">
+              <div className="col-span-4">
                 <label
                   htmlFor="entry-item-unit"
                   className="block text-xs font-medium text-slate-600 mb-1"
@@ -1111,7 +1127,7 @@ export function EditorPanel({
                   ))}
                 </select>
               </div>
-              <div className="col-span-2">
+              <div className="col-span-3">
                 <label
                   htmlFor="entry-item-qty"
                   className="block text-xs font-medium text-slate-600 mb-1"
@@ -1130,7 +1146,7 @@ export function EditorPanel({
                   className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
                 />
               </div>
-              <div className="col-span-4">
+              <div className="col-span-5">
                 <div className="flex items-center justify-between gap-1 mb-1">
                   <label
                     htmlFor="entry-item-price"
@@ -1174,7 +1190,55 @@ export function EditorPanel({
                   className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm font-mono-tabular text-slate-900 focus:border-slate-900 focus:outline-none focus:ring-1 focus:ring-slate-900"
                 />
               </div>
-              <div className="col-span-3">
+            </div>
+
+            <div className="grid grid-cols-12 gap-2 items-end">
+              <div className="col-span-8">
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label
+                    htmlFor="entry-item-manual-price"
+                    className="block text-xs font-medium text-slate-600 truncate"
+                  >
+                    Harga Manual (Rp)
+                  </label>
+                  {draft.manualPrice.trim() !== '' && (
+                    <button
+                      type="button"
+                      data-testid="clear-manual-price-btn"
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          manualPrice: '',
+                        }))
+                      }
+                      title="Hapus harga manual dan kembali ke harga katalog"
+                      className="text-[10px] font-medium text-amber-700 underline hover:text-amber-900 shrink-0 cursor-pointer"
+                    >
+                      Hapus
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="entry-item-manual-price"
+                  type="text"
+                  inputMode="numeric"
+                  value={draft.manualPrice}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      manualPrice: e.target.value,
+                    }))
+                  }
+                  onKeyDown={handleEntryFieldKeyDown}
+                  placeholder="Opsional (kosong = ikut katalog)"
+                  className={`w-full rounded-md border px-2 py-1.5 text-sm font-mono-tabular text-slate-900 focus:outline-none focus:ring-1 ${
+                    draftHasManualPrice
+                      ? 'border-amber-400 bg-amber-50/60 focus:border-amber-700 focus:ring-amber-700'
+                      : 'border-slate-300 bg-white focus:border-slate-900 focus:ring-slate-900'
+                  }`}
+                />
+              </div>
+              <div className="col-span-4">
                 <button
                   type="button"
                   onClick={handleCommitDraft}
@@ -1186,16 +1250,20 @@ export function EditorPanel({
               </div>
             </div>
 
-            {(draft.name.trim() || draft.qty.trim() || displayedDraftPrice) && (
-              <div className="pt-1 border-t border-slate-200/80 text-xs flex items-center justify-between text-slate-600">
-                <span>
-                  {summary.effectiveCode && summary.effectiveCode !== 'TB'
-                    ? `Estimasi Kode ${summary.effectiveCode}jt`
-                    : summary.effectiveCode === 'TB'
-                      ? 'Estimasi TB (40jt)'
-                      : 'Estimasi baris'}
+            {(draft.name.trim() || draft.qty.trim() || displayedDraftPrice || draft.manualPrice.trim()) && (
+              <div className="pt-1.5 border-t border-slate-200/80 text-xs flex items-center justify-between gap-2 text-slate-600">
+                <span className="truncate">
+                  {draftHasManualPrice
+                    ? draftManualDiscountTotal > 0
+                      ? `Harga Manual · Diskon Rp ${formatRupiahNumber(draftManualDiscountTotal)}`
+                      : 'Estimasi Harga Manual'
+                    : summary.effectiveCode && summary.effectiveCode !== 'TB'
+                      ? `Estimasi Kode ${summary.effectiveCode}jt`
+                      : summary.effectiveCode === 'TB'
+                        ? 'Estimasi TB (40jt)'
+                        : 'Estimasi baris'}
                 </span>
-                <span className="font-semibold text-slate-900 font-mono-tabular">
+                <span className="font-semibold text-slate-900 font-mono-tabular shrink-0">
                   Rp {formatRupiahNumber(draftResolved.tierLineTotal)}
                 </span>
               </div>
@@ -1230,7 +1298,13 @@ export function EditorPanel({
                     modeCatalog,
                     basicContext,
                   );
+                  const hasExplicitManual = Boolean(item.manualPrice?.trim());
+                  const manualLineDiscount =
+                    hasExplicitManual && resolved.normalLineTotal > resolved.tierLineTotal
+                      ? resolved.normalLineTotal - resolved.tierLineTotal
+                      : 0;
                   const isBasicAdjusted =
+                    !hasExplicitManual &&
                     !item.isManualPrice &&
                     basicPriceNum > 0 &&
                     resolveEffectiveBasicUnitPrice(
@@ -1272,6 +1346,11 @@ export function EditorPanel({
                             <span className="font-mono-tabular text-slate-500 mr-1.5">{idx + 1}.</span>
                             {item.name || '(Tanpa nama)'}
                           </p>
+                          {hasExplicitManual && (
+                            <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Manual
+                            </span>
+                          )}
                           {isBasicAdjusted && (
                             <span className="shrink-0 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
                               Basic
@@ -1290,6 +1369,12 @@ export function EditorPanel({
                             Rp {formatRupiahNumber(resolved.sheetDisplayLineTotal)}
                           </strong>
                         </p>
+                        {manualLineDiscount > 0 && (
+                          <p className="text-[10px] text-amber-800 font-mono-tabular mt-0.5">
+                            Katalog Rp {formatRupiahNumber(resolved.normalUnitPrice)} · Diskon Rp{' '}
+                            {formatRupiahNumber(manualLineDiscount)}
+                          </p>
+                        )}
                       </button>
                       <div className="flex items-center gap-0.5 shrink-0">
                         <button

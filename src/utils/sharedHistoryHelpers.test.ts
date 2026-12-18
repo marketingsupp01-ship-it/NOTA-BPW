@@ -21,11 +21,13 @@ test('deriveUserDisplayLabel prefers displayName and falls back to non-PII email
   assert.equal(deriveUserDisplayLabel(null, null), 'Pengguna');
 });
 
-test('sanitizeInvoiceDataForFirestore strips undefined values and preserves required structure, basicPrice, and delivered flags', () => {
+test('sanitizeInvoiceDataForFirestore strips undefined values and preserves required structure, basicPrice, manualPrice, and delivered flags', () => {
   const sample = createSampleInvoice();
   sample.items[0].tierPrices = { '5': '76000', '10': undefined };
   sample.items[0].delivered = true;
+  sample.items[0].manualPrice = '  74000  ';
   sample.items[1].delivered = false;
+  sample.items[1].manualPrice = '   ';
   sample.basicPrice = '  11.000  ';
   const sanitized = sanitizeInvoiceDataForFirestore(sample);
   assert.equal(sanitized.city, undefined);
@@ -33,7 +35,9 @@ test('sanitizeInvoiceDataForFirestore strips undefined values and preserves requ
   assert.equal(sanitized.basicPrice, '11.000');
   assert.deepEqual(sanitized.items[0].tierPrices, { '5': '76000' });
   assert.equal(sanitized.items[0].delivered, true);
+  assert.equal(sanitized.items[0].manualPrice, '74000');
   assert.equal('delivered' in sanitized.items[1], false);
+  assert.equal('manualPrice' in sanitized.items[1], false);
   assert.equal(typeof sanitized.displayOptions.showInvoiceNumber, 'boolean');
 
   const withoutBasic = sanitizeInvoiceDataForFirestore({ ...sample, basicPrice: '   ' });

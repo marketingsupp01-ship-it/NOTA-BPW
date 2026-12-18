@@ -154,9 +154,15 @@ export function createEmptyItem(idSuffix?: string): InvoiceItem {
 }
 
 export function isInvoiceItemEmpty(
-  item: Pick<InvoiceItem, 'name' | 'unit' | 'qty' | 'price'>,
+  item: Pick<InvoiceItem, 'name' | 'unit' | 'qty' | 'price' | 'manualPrice'>,
 ): boolean {
-  return !item.name.trim() && !item.unit && !item.qty.trim() && !item.price.trim();
+  return (
+    !item.name.trim() &&
+    !item.unit &&
+    !item.qty.trim() &&
+    !item.price.trim() &&
+    !(item.manualPrice ?? '').trim()
+  );
 }
 
 export function commitItemToList(
@@ -164,12 +170,23 @@ export function commitItemToList(
   draft: Omit<InvoiceItem, 'id'>,
   editingItemId: string | null = null,
 ): InvoiceItem[] {
+  const { manualPrice, ...restDraft } = draft;
+  const cleanManual = manualPrice?.trim() ?? '';
+  const cleanDraft: Omit<InvoiceItem, 'id'> = {
+    ...restDraft,
+    ...(cleanManual ? { manualPrice: cleanManual } : {}),
+  };
+
   if (editingItemId) {
-    return items.map((item) => (item.id === editingItemId ? { ...item, ...draft } : item));
+    return items.map((item) => {
+      if (item.id !== editingItemId) return item;
+      const { manualPrice: _prevManual, ...restItem } = item;
+      return { ...restItem, ...cleanDraft };
+    });
   }
   const newItem: InvoiceItem = {
     ...createEmptyItem(),
-    ...draft,
+    ...cleanDraft,
   };
   if (items.length === 1 && isInvoiceItemEmpty(items[0])) {
     return [newItem];
@@ -791,12 +808,18 @@ export function resolveEffectivePriceCode(
     const basicUnit = !item.isManualPrice
       ? resolveEffectiveBasicUnitPrice(item.name, effectiveBasicRaw, match, rules)
       : null;
-    const unitPrice =
+    const catalogUnit =
       basicUnit !== null
         ? basicUnit
         : item.price.trim()
           ? parseNumericInput(item.price)
           : parseNumericInput(match?.defaultPrice ?? '');
+    const unitPrice =
+      catalogUnit > 0
+        ? catalogUnit
+        : (item.manualPrice ?? '').trim()
+          ? parseNumericInput(item.manualPrice!)
+          : 0;
     const qty = parseNumericInput(item.qty);
     if (qty > 0 && unitPrice > 0) {
       normalTotal += Math.round(qty * unitPrice);
@@ -813,9 +836,13 @@ export function resolveItemPricing(
   basicContext?: BasicPricingContext,
 ): ResolvedItemPricing {
   const catalogMatch = findCatalogMatch(item.name, catalog);
-  const isManual = Boolean(item.isManualPrice);
+  const isManualCatalog = Boolean(item.isManualPrice);
+  const trimmedManual = (item.manualPrice ?? '').trim();
+  const hasExplicitManualPrice = trimmedManual !== '';
+  const parsedExplicitManualPrice = hasExplicitManualPrice ? parseNumericInput(trimmedManual) : 0;
+
   const basicUnit =
-    !isManual && basicContext?.basicPrice !== undefined
+    !isManualCatalog && basicContext?.basicPrice !== undefined
       ? resolveEffectiveBasicUnitPrice(
           item.name,
           basicContext.basicPrice,
@@ -824,57 +851,66 @@ export function resolveItemPricing(
         )
       : null;
 
-  if (basicUnit !== null) {
-    const qty = parseNumericInput(item.qty);
-    const lineTotal = qty > 0 ? Math.round(qty * basicUnit) : 0;
-    return {
-      normalUnitPrice: basicUnit,
-      tierUnitPrice: basicUnit,
-      sheetDisplayUnitPrice: basicUnit,
-      sheetDisplayLineTotal: lineTotal,
-      normalLineTotal: lineTotal,
-      tierLineTotal: lineTotal,
-      hasAnyPrice: true,
-    };
-  }
+  const catalogBaseUnitPrice =
+    basicUnit !== null
+      ? basicUnit
+      : isManualCatalog
+        ? parseNumericInput(item.price)
+        : item.price.trim()
+          ? parseNumericInput(item.price)
+          : parseNumericInput(catalogMatch?.defaultPrice ?? '');
 
-  const manualOrCatalogPrice = isManual
-    ? parseNumericInput(item.price)
-    : item.price.trim()
-      ? parseNumericInput(item.price)
-      : parseNumericInput(catalogMatch?.defaultPrice ?? '');
+  const normalUnitPrice =
+    catalogBaseUnitPrice > 0
+      ? catalogBaseUnitPrice
+      : hasExplicitManualPrice
+        ? parsedExplicitManualPrice
+        : 0;
 
-  const mergedTierPrices = isManual
-    ? {}
-    : {
-        ...(item.tierPrices ?? {}),
-        ...(catalogMatch?.tierPrices ?? {}),
-      };
+  const mergedTierPrices =
+    isManualCatalog || basicUnit !== null
+      ? {}
+      : {
+          ...(item.tierPrices ?? {}),
+          ...(catalogMatch?.tierPrices ?? {}),
+        };
 
   const tierKey: '5' | '10' | '20' | '40' | null =
     effectiveCode === 'TB' ? '40' : effectiveCode || null;
 
-  const rawTierPrice = !isManual && tierKey ? mergedTierPrices[tierKey] : undefined;
+  const rawTierPrice =
+    !isManualCatalog && basicUnit === null && tierKey ? mergedTierPrices[tierKey] : undefined;
   const parsedTierPrice = rawTierPrice ? parseNumericInput(rawTierPrice) : 0;
-  const effectiveTierUnitPrice = parsedTierPrice > 0 ? parsedTierPrice : manualOrCatalogPrice;
+
+  const effectiveTierUnitPrice = hasExplicitManualPrice
+    ? parsedExplicitManualPrice
+    : basicUnit !== null
+      ? basicUnit
+      : parsedTierPrice > 0
+        ? parsedTierPrice
+        : normalUnitPrice;
 
   const qty = parseNumericInput(item.qty);
   const normalLineTotal =
-    qty > 0 && manualOrCatalogPrice > 0 ? Math.round(qty * manualOrCatalogPrice) : 0;
+    qty > 0 && normalUnitPrice > 0 ? Math.round(qty * normalUnitPrice) : 0;
   const tierLineTotal =
     qty > 0 && effectiveTierUnitPrice > 0 ? Math.round(qty * effectiveTierUnitPrice) : 0;
 
   const sheetDisplayUnitPrice = effectiveTierUnitPrice;
   const sheetDisplayLineTotal = tierLineTotal;
 
-  const hasAnyPrice = isManual
-    ? item.price.trim() !== ''
-    : item.price.trim() !== '' ||
-      parsedTierPrice > 0 ||
-      (manualOrCatalogPrice > 0 && Boolean(catalogMatch));
+  const hasAnyPrice = hasExplicitManualPrice
+    ? true
+    : basicUnit !== null
+      ? true
+      : isManualCatalog
+        ? item.price.trim() !== ''
+        : item.price.trim() !== '' ||
+          parsedTierPrice > 0 ||
+          (normalUnitPrice > 0 && Boolean(catalogMatch));
 
   return {
-    normalUnitPrice: manualOrCatalogPrice,
+    normalUnitPrice,
     tierUnitPrice: effectiveTierUnitPrice,
     sheetDisplayUnitPrice,
     sheetDisplayLineTotal,
@@ -913,7 +949,6 @@ export function resolveInvoiceSummary(
   }
 
   const hasDiscount =
-    effectiveCode !== '' &&
     effectiveCode !== 'TB' &&
     normalTotal > 0 &&
     grandTotal < normalTotal;

@@ -51,6 +51,9 @@ export function sanitizeInvoiceDataForFirestore(data: InvoiceData): InvoiceData 
       if (item.delivered) {
         cleanItem.delivered = true;
       }
+      if (typeof item.manualPrice === 'string' && item.manualPrice.trim()) {
+        cleanItem.manualPrice = clampStr(item.manualPrice.trim(), 40);
+      }
       if (item.isManualPrice) {
         cleanItem.isManualPrice = true;
       } else if (item.tierPrices && typeof item.tierPrices === 'object') {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { CatalogProduct, InvoiceItem } from '../types/invoice';
 import {
   ALLOWED_UNITS,
   CREATOR_COLOR_PRESETS,
@@ -1147,6 +1148,103 @@ test('parseWorkbookSheets parses dedicated sheet CUSTOM strictly for Harga Basic
   assert.equal(withBasicFilled.products.length, 0);
   assert.equal(withBasicFilled.basicRules.length, 1);
   assert.equal(withBasicFilled.sheetBasicPrice, '11500');
+});
+
+test('manualPrice overrides selling price without changing Harga Katalog so discount equals Harga Katalog minus Harga Manual', () => {
+  const spandekCatalog: CatalogProduct[] = [
+    {
+      id: 'spandek-1',
+      name: 'SPANDEK PASIR MERAH 0.3 - 6M',
+      unit: 'LBR',
+      defaultPrice: '294600',
+      tierPrices: { '5': '291000', '10': '289200', '20': '286000', '40': '282000' },
+    },
+  ];
+
+  // Entering manualPrice = 280000 keeps catalog price 294600 as HARGA NORMAL
+  // Discount = (294600 - 280000) * 37 = 540200, TOTAL = 280000 * 37 = 10360000
+  const itemWithManual: InvoiceItem = {
+    id: 'sp-item-1',
+    name: 'SPANDEK PASIR MERAH 0.3 - 6M',
+    unit: 'LBR',
+    qty: '37',
+    price: '294600',
+    manualPrice: '280000',
+    tierPrices: spandekCatalog[0].tierPrices,
+  };
+
+  const resolved = resolveItemPricing(itemWithManual, '10', spandekCatalog);
+  assert.equal(resolved.normalUnitPrice, 294600);
+  assert.equal(resolved.tierUnitPrice, 280000);
+  assert.equal(resolved.sheetDisplayUnitPrice, 280000);
+  assert.equal(resolved.normalLineTotal, 10900200);
+  assert.equal(resolved.tierLineTotal, 10360000);
+
+  const summary10jt = resolveInvoiceSummary(
+    { items: [itemWithManual], priceCode: '10' },
+    spandekCatalog,
+  );
+  assert.equal(summary10jt.showNormalRow, true);
+  assert.equal(summary10jt.normalTotal, 10900200);
+  assert.equal(summary10jt.discountTotal, 540200);
+  assert.equal(summary10jt.grandTotal, 10360000);
+
+  // Even on small orders (< 5jt) or Normal mode, manual discount row is shown clearly
+  const smallManualItem: InvoiceItem = {
+    ...itemWithManual,
+    qty: '2',
+  };
+  const summaryNormal = resolveInvoiceSummary(
+    { items: [smallManualItem], priceCode: 'AUTO' },
+    spandekCatalog,
+  );
+  assert.equal(summaryNormal.effectiveCode, '');
+  assert.equal(summaryNormal.showNormalRow, true);
+  assert.equal(summaryNormal.normalTotal, 589200);
+  assert.equal(summaryNormal.discountTotal, 29200);
+  assert.equal(summaryNormal.grandTotal, 560000);
+
+  // Clearing manualPrice via commitItemToList restores catalog & tier pricing cleanly
+  const clearedList = commitItemToList(
+    [itemWithManual],
+    {
+      name: itemWithManual.name,
+      unit: itemWithManual.unit,
+      qty: itemWithManual.qty,
+      price: itemWithManual.price,
+      manualPrice: '',
+      tierPrices: itemWithManual.tierPrices,
+    },
+    itemWithManual.id,
+  );
+  assert.equal('manualPrice' in clearedList[0], false);
+  const restoredSummary = resolveInvoiceSummary(
+    { items: clearedList, priceCode: '10' },
+    spandekCatalog,
+  );
+  assert.equal(restoredSummary.normalTotal, 10900200);
+  assert.equal(restoredSummary.grandTotal, 37 * 289200);
+  assert.equal(restoredSummary.discountTotal, 10900200 - 37 * 289200);
+
+  // Works alongside active Harga Basic Besi (Basic normal price minus manualPrice)
+  const catalog = createSampleCatalog();
+  const besiManual: InvoiceItem = {
+    id: 'besi-manual-1',
+    name: catalog[0].name,
+    unit: 'BTG',
+    qty: '10',
+    price: catalog[0].defaultPrice ?? '',
+    manualPrice: '72000',
+    tierPrices: catalog[0].tierPrices,
+  };
+  const summaryWithBasicAndManual = resolveInvoiceSummary(
+    { items: [besiManual], priceCode: 'AUTO', basicPrice: '11000' },
+    catalog,
+  );
+  assert.equal(summaryWithBasicAndManual.showNormalRow, true);
+  assert.equal(summaryWithBasicAndManual.normalTotal, 749100);
+  assert.equal(summaryWithBasicAndManual.grandTotal, 720000);
+  assert.equal(summaryWithBasicAndManual.discountTotal, 29100);
 });
 
 
