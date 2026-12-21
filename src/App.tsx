@@ -4,6 +4,7 @@ import { CatalogModal } from './components/CatalogModal';
 import { EditorPanel } from './components/EditorPanel';
 import { HistoryModal } from './components/HistoryModal';
 import { InvoiceSheet, SHEET_HEIGHT_PX, SHEET_WIDTH_PX } from './components/InvoiceSheet';
+import { PriceListTbModal } from './components/PriceListTbModal';
 import type {
   AttentionLine,
   BasicBesiRule,
@@ -358,6 +359,7 @@ export default function App() {
   const [basicSourceLabel, setBasicSourceLabel] = useState<string | null>(loadBasicSourceLabel);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isCatalogOpen, setIsCatalogOpen] = useState(false);
+  const [isPriceListTbOpen, setIsPriceListTbOpen] = useState(false);
   const [catalogInitialTab, setCatalogInitialTab] = useState<'catalog' | 'basic'>('catalog');
   const [isPreviewOnly, setIsPreviewOnly] = useState(false);
   const [mobileTab, setMobileTab] = useState<'editor' | 'preview'>('preview');
@@ -1267,6 +1269,14 @@ export default function App() {
           </button>
           <button
             type="button"
+            data-testid="open-pl-tb-btn"
+            onClick={() => setIsPriceListTbOpen(true)}
+            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer font-semibold text-emerald-700"
+          >
+            PL TB
+          </button>
+          <button
+            type="button"
             onClick={handleLoadSample}
             className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -1354,6 +1364,13 @@ export default function App() {
             className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 whitespace-nowrap"
           >
             Database
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsPriceListTbOpen(true)}
+            className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 px-2 py-1 whitespace-nowrap"
+          >
+            PL TB
           </button>
           <button
             type="button"
@@ -1668,6 +1685,16 @@ export default function App() {
           setFeedbackMessage(`Mengedit nota "${record.label}"`);
         }}
         onDelete={handleDeleteHistory}
+      />
+
+      <PriceListTbModal
+        isOpen={isPriceListTbOpen}
+        catalog={catalog}
+        basicPrice={invoice.basicPrice}
+        basicRules={basicRules}
+        defaultIsPpnMode={Boolean(invoice.isPpnMode)}
+        onClose={() => setIsPriceListTbOpen(false)}
+        onNotify={(msg) => setFeedbackMessage(msg)}
       />
     </div>
   );
