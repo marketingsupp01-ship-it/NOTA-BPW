@@ -1251,75 +1251,81 @@ export default function App() {
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden bg-slate-100 text-slate-900">
       {/* Top Navigation Bar (Strict 3-Zone Contract) */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4 lg:gap-8 no-print">
+      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-3 lg:gap-6 no-print">
         <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
           Proforma Invoice
         </span>
 
-        <nav aria-label="Aksi dokumen" className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600">
-          <button
-            type="button"
-            onClick={() => {
-              setCatalogInitialTab('catalog');
-              setIsCatalogOpen(true);
-            }}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Database Barang ({catalog.length})
-          </button>
-          <button
-            type="button"
-            data-testid="open-pl-tb-btn"
-            onClick={() => setIsPriceListTbOpen(true)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer font-semibold text-emerald-700"
-          >
-            PL TB
-          </button>
-          <button
-            type="button"
-            onClick={handleLoadSample}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Muat Contoh
-          </button>
-          <button
-            type="button"
-            onClick={handleResetTemplate}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Nota Baru
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsHistoryOpen(true)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Riwayat ({history.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsPreviewOnly((v) => !v)}
-            className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5"
-          >
-            {isPreviewOnly ? (
-              <>
-                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                Tampilkan Editor
-              </>
-            ) : (
-              <>
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                Preview Penuh
-              </>
-            )}
-          </button>
+        <nav
+          aria-label="Aksi dokumen"
+          data-testid="desktop-actions-scroll"
+          className="hidden md:flex flex-1 min-w-0 overflow-x-auto touch-pan-x scrollbar-none items-center"
+        >
+          <div className="flex items-center gap-4 lg:gap-5 w-max mx-auto px-1 text-sm font-medium text-slate-600">
+            <button
+              type="button"
+              onClick={() => {
+                setCatalogInitialTab('catalog');
+                setIsCatalogOpen(true);
+              }}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Database Barang ({catalog.length})
+            </button>
+            <button
+              type="button"
+              data-testid="open-pl-tb-btn"
+              onClick={() => setIsPriceListTbOpen(true)}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer font-semibold text-emerald-700"
+            >
+              PL TB
+            </button>
+            <button
+              type="button"
+              onClick={handleLoadSample}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Muat Contoh
+            </button>
+            <button
+              type="button"
+              onClick={handleResetTemplate}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Nota Baru
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsHistoryOpen(true)}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Riwayat ({history.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPreviewOnly((v) => !v)}
+              className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5"
+            >
+              {isPreviewOnly ? (
+                <>
+                  <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  Tampilkan Editor
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  Preview Penuh
+                </>
+              )}
+            </button>
+          </div>
         </nav>
 
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={handlePrint}
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3.5 sm:px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" aria-hidden="true" />
             Cetak / PDF
@@ -1327,13 +1333,13 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Tab Switcher & Compact Actions */}
+      {/* Mobile Tab Switcher & Scrollable Compact Actions */}
       <div className="lg:hidden shrink-0 bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2 no-print">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg shrink-0">
           <button
             type="button"
             onClick={() => setMobileTab('preview')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               mobileTab === 'preview'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1344,7 +1350,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setMobileTab('editor')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+            className={`px-2.5 sm:px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
               mobileTab === 'editor'
                 ? 'bg-white text-slate-900 shadow-sm'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1354,32 +1360,51 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <nav
+          aria-label="Menu aksi cepat"
+          data-testid="mobile-actions-scroll"
+          className="md:hidden flex-1 min-w-0 overflow-x-auto touch-pan-x scrollbar-none flex items-center gap-1.5 pl-1"
+        >
           <button
             type="button"
             onClick={() => {
               setCatalogInitialTab('catalog');
               setIsCatalogOpen(true);
             }}
-            className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 whitespace-nowrap"
+            className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Database
+            Database ({catalog.length})
           </button>
           <button
             type="button"
+            data-testid="mobile-open-pl-tb-btn"
             onClick={() => setIsPriceListTbOpen(true)}
-            className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 px-2 py-1 whitespace-nowrap"
+            className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             PL TB
           </button>
           <button
             type="button"
-            onClick={() => setIsHistoryOpen(true)}
-            className="text-xs font-medium text-slate-600 hover:text-slate-900 px-2 py-1 whitespace-nowrap"
+            onClick={handleLoadSample}
+            className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Riwayat
+            Muat Contoh
           </button>
-        </div>
+          <button
+            type="button"
+            onClick={handleResetTemplate}
+            className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Nota Baru
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsHistoryOpen(true)}
+            className="text-xs font-medium text-slate-700 hover:text-slate-900 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-md px-2.5 py-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Riwayat ({history.length})
+          </button>
+        </nav>
       </div>
 
       {/* Main Split Workspace */}
@@ -1430,8 +1455,8 @@ export default function App() {
           } lg:flex flex-1 min-w-0 min-h-0 flex-col bg-slate-200/75`}
         >
           {/* Preview Utility Bar */}
-          <div className="shrink-0 bg-white/90 backdrop-blur border-b border-slate-200 px-4 py-2 flex flex-wrap items-center justify-between gap-3 no-print">
-            <div className="flex items-center gap-3 text-xs text-slate-600">
+          <div className="shrink-0 bg-white/90 backdrop-blur border-b border-slate-200 px-3 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-2 sm:gap-3 no-print">
+            <div className="w-full sm:w-auto min-w-0 overflow-x-auto touch-pan-x scrollbar-none flex items-center gap-2.5 sm:gap-3 text-xs text-slate-600">
               <span className="font-medium text-slate-800 whitespace-nowrap">
                 A4 Landscape (297 × 210 mm)
               </span>
@@ -1500,7 +1525,7 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="w-full sm:w-auto min-w-0 overflow-x-auto touch-pan-x scrollbar-none flex items-center gap-2">
               <div
                 role="group"
                 aria-label="Skala pratinjau"
@@ -1594,14 +1619,17 @@ export default function App() {
             )}
             <div
               ref={stageRef}
-              className="flex-1 min-h-0 overflow-auto p-6 pb-16 flex items-center justify-center"
+              data-testid="preview-stage-scroll"
+              className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 pb-20 flex touch-pan-x touch-pan-y"
             >
-              <InvoiceSheet
-                data={invoice}
-                catalog={catalog}
-                basicRules={basicRules}
-                scale={activeScale}
-              />
+              <div className="m-auto shrink-0">
+                <InvoiceSheet
+                  data={invoice}
+                  catalog={catalog}
+                  basicRules={basicRules}
+                  scale={activeScale}
+                />
+              </div>
             </div>
 
             <div className="absolute bottom-4 right-5 z-20 no-print">
