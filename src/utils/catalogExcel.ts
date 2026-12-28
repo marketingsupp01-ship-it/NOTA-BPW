@@ -4,6 +4,7 @@ import {
   DEFAULT_BASIC_BESI_RULES,
   calculateBasicBesiPrice,
   createSampleCatalog,
+  extractBesiBetonSignature,
   normalizeDatabaseUnit,
   normalizeProductName,
   parseNumericInput,
@@ -85,9 +86,25 @@ function parseDecimalCell(val: unknown): number | undefined {
   }
   const s = cellToString(val);
   if (!s) return undefined;
-  const cleaned = s.replace(/\s+/g, '').replace(',', '.');
-  const parsed = Number(cleaned);
+  const cleaned = s.replace(/\s+/g, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
+    const parsed = Number(cleaned.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(cleaned)) {
+    const parsed = Number(cleaned.replace(/,/g, ''));
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  const parsed = Number(cleaned.replace(',', '.'));
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function parseBasicPriceCell(val: unknown): string | undefined {
+  const s = cellToString(val);
+  if (!s) return undefined;
+  const num = parseNumericInput(s);
+  if (num <= 0) return undefined;
+  return Number.isInteger(num) ? String(num) : String(Number(num.toFixed(4)));
 }
 
 function cellToString(val: unknown): string {
@@ -457,7 +474,7 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
       if (!Array.isArray(row)) continue;
 
       if (role === 'basic' && basicCol >= 0 && !sheetBasicPrice) {
-        const parsedSheetBasic = parsePriceCell(row[basicCol]);
+        const parsedSheetBasic = parseBasicPriceCell(row[basicCol]);
         if (parsedSheetBasic) {
           sheetBasicPrice = parsedSheetBasic;
         }
@@ -651,14 +668,23 @@ export function parseWorkbookSheets(sheets: ParsedSheetInput[]): CatalogImportRe
   }
 
   const entries = Array.from(productMap.values());
-  if (customRulesMap.size > 0) {
+  if (hasCustomBasicSheet && customRulesMap.size > 0) {
+    const customRulesList = Array.from(customRulesMap.values());
     for (const entry of entries) {
-      const customRule = customRulesMap.get(normalizeProductName(entry.name));
-      if (customRule && !entry.basicFormula) {
+      const exactRule = customRulesMap.get(normalizeProductName(entry.name));
+      const targetSig = !exactRule ? extractBesiBetonSignature(entry.name) : null;
+      const sigRule =
+        !exactRule && targetSig
+          ? customRulesList.find((r) => extractBesiBetonSignature(r.name) === targetSig)
+          : undefined;
+      const matchedCustomRule = exactRule ?? sigRule;
+      if (matchedCustomRule) {
         entry.basicFormula = {
-          extra: customRule.rumusTambahan,
-          weight: customRule.berat,
+          extra: matchedCustomRule.rumusTambahan,
+          weight: matchedCustomRule.berat,
         };
+      } else {
+        delete entry.basicFormula;
       }
     }
   }

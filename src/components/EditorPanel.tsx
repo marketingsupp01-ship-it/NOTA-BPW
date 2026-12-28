@@ -16,6 +16,7 @@ import {
   DEFAULT_CREATOR_COLOR,
   PRICE_TIER_CODES,
   findCatalogMatch,
+  formatBasicPriceNumber,
   formatRupiahNumber,
   formatTodayPlaceDate,
   getCatalogProductsForMode,
@@ -895,7 +896,7 @@ export function EditorPanel({
               <input
                 id="basic-price-input"
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 value={data.basicPrice ?? ''}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -926,7 +927,7 @@ export function EditorPanel({
 
             <p className="text-[11px] leading-snug text-slate-600">
               {basicPriceNum > 0
-                ? `Basic Rp ${formatRupiahNumber(basicPriceNum)} aktif: harga besi beton dihitung dari (Basic + Rumus Tambahan) × Berat (dibulatkan). Hapus untuk kembali ke harga database.`
+                ? `Basic Rp ${formatBasicPriceNumber(basicPriceNum)} aktif: harga besi beton dihitung dari (Basic + Rumus Tambahan) × Berat (dibulatkan). Hapus untuk kembali ke harga database.`
                 : 'Jika diisi, semua harga besi beton otomatis dihitung dari (Basic + Rumus Tambahan) × Berat. Kosongkan untuk harga normal database.'}
             </p>
           </div>

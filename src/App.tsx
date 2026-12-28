@@ -40,6 +40,7 @@ import {
   createSampleCatalog,
   createSampleInvoice,
   finalizeInvoiceToHistory,
+  formatBasicPriceNumber,
   formatRupiahNumber,
   getCatalogProductsForMode,
   hasInvoiceContent,
@@ -1503,7 +1504,7 @@ export default function App() {
                     data-testid="preview-basic-badge"
                     className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-semibold text-emerald-800 whitespace-nowrap"
                   >
-                    Basic Besi: Rp {formatRupiahNumber(parseNumericInput(invoice.basicPrice ?? ''))}
+                    Basic Besi: Rp {formatBasicPriceNumber(parseNumericInput(invoice.basicPrice ?? ''))}
                   </span>
                 </>
               )}

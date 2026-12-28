@@ -444,6 +444,16 @@ export function formatRupiahNumber(amount: number): string {
   return rounded.toLocaleString('id-ID');
 }
 
+export function formatBasicPriceNumber(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return '-';
+  }
+  return amount.toLocaleString('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
 export function formatQtyDisplay(rawQty: string): string {
   const trimmed = rawQty.trim();
   if (!trimmed) return '';
@@ -689,28 +699,36 @@ export function extractBesiBetonSignature(rawName: string): string | null {
 export function findBasicBesiRule(
   itemName: string,
   catalogMatch?: CatalogProduct,
-  basicRules: readonly BasicBesiRule[] = DEFAULT_BASIC_BESI_RULES,
+  basicRules?: readonly BasicBesiRule[],
 ): BasicFormula | undefined {
-  if (catalogMatch?.basicFormula && catalogMatch.basicFormula.weight > 0) {
+  const normName = normalizeProductName(itemName);
+  const rulesToUse = basicRules ?? DEFAULT_BASIC_BESI_RULES;
+
+  if (basicRules === undefined && catalogMatch?.basicFormula && catalogMatch.basicFormula.weight > 0) {
     return catalogMatch.basicFormula;
   }
 
-  const normName = normalizeProductName(itemName);
-  if (!normName) return undefined;
+  if (normName) {
+    const exactRule = rulesToUse.find(
+      (r) => normalizeProductName(r.name) === normName && r.berat > 0,
+    );
+    if (exactRule) {
+      return { extra: exactRule.rumusTambahan, weight: exactRule.berat };
+    }
 
-  const exactRule = basicRules.find((r) => normalizeProductName(r.name) === normName && r.berat > 0);
-  if (exactRule) {
-    return { extra: exactRule.rumusTambahan, weight: exactRule.berat };
+    const targetSig = extractBesiBetonSignature(itemName);
+    if (targetSig) {
+      const sigRule = rulesToUse.find(
+        (r) => r.berat > 0 && extractBesiBetonSignature(r.name) === targetSig,
+      );
+      if (sigRule) {
+        return { extra: sigRule.rumusTambahan, weight: sigRule.berat };
+      }
+    }
   }
 
-  const targetSig = extractBesiBetonSignature(itemName);
-  if (!targetSig) return undefined;
-
-  const sigRule = basicRules.find(
-    (r) => r.berat > 0 && extractBesiBetonSignature(r.name) === targetSig,
-  );
-  if (sigRule) {
-    return { extra: sigRule.rumusTambahan, weight: sigRule.berat };
+  if (catalogMatch?.basicFormula && catalogMatch.basicFormula.weight > 0) {
+    return catalogMatch.basicFormula;
   }
 
   return undefined;

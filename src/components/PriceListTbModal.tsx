@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Download, FileText, Search, X } from 'lucide-react';
 import type { BasicBesiRule, CatalogProduct } from '../types/invoice';
-import { formatIndonesianDate, formatRupiahNumber, parseNumericInput } from '../utils/invoiceLogic';
+import {
+  formatBasicPriceNumber,
+  formatIndonesianDate,
+  formatRupiahNumber,
+  parseNumericInput,
+} from '../utils/invoiceLogic';
 import {
   formatPriceListWhatsAppText,
   searchPriceListTbItems,
@@ -185,7 +190,7 @@ export function PriceListTbModal({
               </h2>
               {basicPriceNum > 0 && (
                 <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                  Basic Besi Rp {formatRupiahNumber(basicPriceNum)}
+                  Basic Besi Rp {formatBasicPriceNumber(basicPriceNum)}
                 </span>
               )}
             </div>

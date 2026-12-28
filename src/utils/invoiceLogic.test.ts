@@ -21,6 +21,7 @@ import {
   createSampleInvoice,
   finalizeInvoiceToHistory,
   findBasicBesiRule,
+  formatBasicPriceNumber,
   formatDistrictAddress,
   formatIndonesianDate,
   formatLocationDate,
@@ -1245,6 +1246,72 @@ test('manualPrice overrides selling price without changing Harga Katalog so disc
   assert.equal(summaryWithBasicAndManual.normalTotal, 749100);
   assert.equal(summaryWithBasicAndManual.grandTotal, 720000);
   assert.equal(summaryWithBasicAndManual.discountTotal, 29100);
+});
+
+test('CUSTOM sheet and active basicRules always override stale non-CUSTOM weights (e.g. 4.73 -> 6.81) and preserve decimal Basic prices (10.763,5 -> 73.299)', () => {
+  const parsed = parseWorkbookSheets([
+    {
+      sheetName: 'katalog',
+      rows: [
+        ['NAMA BARANG', 'SATUAN', 'HARGA KATALOG', 'BERAT'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 'BTG', 31000, 2.4],
+        ['BESI BETON POLOS 10MM X 12M SNI', 'BTG', 78000, 4.73],
+        ['NON BESI ITEM', 'PCS', 50000, 1.5],
+      ],
+    },
+    {
+      sheetName: 'CUSTOM',
+      rows: [
+        ['', 'Rumus Tambahan', 'Berat', 'Basic', 'Hasil'],
+        ['BESI BETON POLOS 6MM X 12M SNI', 600, 2.4, '10.763,5', 27272],
+        ['BESI BETON POLOS 10MM X 12M SNI', '', 6.81, '10.763,5', 73299],
+      ],
+    },
+  ]);
+
+  assert.equal(parsed.sheetBasicPrice, '10763.5');
+  assert.equal(formatBasicPriceNumber(10763.5), '10.763,5');
+  assert.equal(formatBasicPriceNumber(11000), '11.000');
+  assert.deepEqual(parsed.products[0].basicFormula, { extra: 600, weight: 2.4 });
+  assert.deepEqual(parsed.products[1].basicFormula, { extra: 0, weight: 6.81 });
+  assert.equal(parsed.products[2].basicFormula, undefined);
+
+  // Even if cached catalog still carries stale basicFormula { extra: 0, weight: 4.73 },
+  // explicit active basicRules (6.81) win and compute 10763.5 * 6.81 = 73299.435 -> 73299
+  const staleCachedBesi10: CatalogProduct = {
+    id: 'stale-10',
+    name: 'BESI BETON POLOS 10MM X 12M SNI',
+    unit: 'BTG',
+    defaultPrice: '78000',
+    basicFormula: { extra: 0, weight: 4.73 },
+  };
+  assert.equal(
+    resolveEffectiveBasicUnitPrice(
+      staleCachedBesi10.name,
+      '10.763,5',
+      staleCachedBesi10,
+      DEFAULT_BASIC_BESI_RULES,
+    ),
+    73299,
+  );
+  assert.equal(
+    resolveEffectiveBasicUnitPrice(
+      'BESI BETON POLOS 6MM X 12M SNI',
+      '10.763,5',
+      undefined,
+      DEFAULT_BASIC_BESI_RULES,
+    ),
+    27272,
+  );
+  assert.equal(
+    resolveEffectiveBasicUnitPrice(
+      'BESI BETON POLOS 8MM X 12M SNI',
+      '10.763,5',
+      undefined,
+      DEFAULT_BASIC_BESI_RULES,
+    ),
+    46387,
+  );
 });
 
 

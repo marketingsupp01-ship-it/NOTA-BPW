@@ -19,6 +19,7 @@ import type { GoogleSheetLinkConfig } from '../utils/googleSheets';
 import {
   COMMON_DATABASE_UNITS,
   calculateBasicBesiPrice,
+  formatBasicPriceNumber,
   formatRupiahNumber,
   isCatalogProductPpnEligible,
   normalizeDatabaseUnit,
@@ -687,7 +688,7 @@ export function CatalogModal({
                 Harga Basic Besi ({basicRules.length})
                 {basicPriceNum > 0 && (
                   <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                    Rp {formatRupiahNumber(basicPriceNum)}
+                    Rp {formatBasicPriceNumber(basicPriceNum)}
                   </span>
                 )}
               </button>
@@ -696,7 +697,7 @@ export function CatalogModal({
             {basicPriceNum > 0 && (
               <div className="flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1">
                 <span>
-                  Mode Basic Aktif: <strong>Rp {formatRupiahNumber(basicPriceNum)}</strong>
+                  Mode Basic Aktif: <strong>Rp {formatBasicPriceNumber(basicPriceNum)}</strong>
                 </span>
                 <button
                   type="button"
@@ -747,7 +748,7 @@ export function CatalogModal({
                       id="modal-basic-price-input"
                       data-testid="modal-basic-price-input"
                       type="text"
-                      inputMode="numeric"
+                      inputMode="decimal"
                       value={basicPrice}
                       onChange={(e) => onBasicPriceChange(e.target.value)}
                       placeholder="cth: 11.000 (kosong = normal)"
@@ -898,7 +899,7 @@ export function CatalogModal({
                           />
                         </td>
                         <td className="py-2 px-2 text-right font-mono-tabular bg-emerald-50/70 text-emerald-900 font-semibold">
-                          {basicPriceNum > 0 ? formatRupiahNumber(basicPriceNum) : '-'}
+                          {basicPriceNum > 0 ? formatBasicPriceNumber(basicPriceNum) : '-'}
                         </td>
                         <td className="py-2 px-2 text-right font-mono-tabular font-bold text-slate-900">
                           {hasil > 0 ? formatRupiahNumber(hasil) : '0'}
