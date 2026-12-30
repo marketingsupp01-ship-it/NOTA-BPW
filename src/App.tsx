@@ -80,6 +80,7 @@ const CREATOR_COLOR_STORAGE_KEY = 'proforma_creator_color_v1';
 const DP_INPUT_STORAGE_KEY = 'proforma_dp_input_v1';
 const SYNCED_HISTORY_IDS_KEY = 'proforma_synced_history_ids_v1';
 const BASIC_PRICE_STORAGE_KEY = 'proforma_basic_price_v1';
+const BASIC_PRICE_MANUAL_ONLY_KEY = 'proforma_basic_manual_only_v1';
 const BASIC_BESI_RULES_STORAGE_KEY = 'proforma_basic_besi_rules_v1';
 const BASIC_SOURCE_LABEL_KEY = 'proforma_basic_source_v1';
 
@@ -166,24 +167,16 @@ function savePreferredCreatorColor(color?: string): void {
   }
 }
 
-function loadPreferredBasicPrice(): string {
+function consumeOneTimeBasicPriceCleanup(): boolean {
   try {
-    return localStorage.getItem(BASIC_PRICE_STORAGE_KEY) ?? '';
-  } catch {
-    return '';
-  }
-}
-
-function savePreferredBasicPrice(basicPrice?: string): void {
-  try {
-    const trimmed = basicPrice?.trim() ?? '';
-    if (trimmed) {
-      localStorage.setItem(BASIC_PRICE_STORAGE_KEY, trimmed);
-    } else {
-      localStorage.removeItem(BASIC_PRICE_STORAGE_KEY);
+    if (localStorage.getItem(BASIC_PRICE_MANUAL_ONLY_KEY) === '1') {
+      return false;
     }
+    localStorage.removeItem(BASIC_PRICE_STORAGE_KEY);
+    localStorage.setItem(BASIC_PRICE_MANUAL_ONLY_KEY, '1');
+    return true;
   } catch {
-    // Ignore storage errors
+    return false;
   }
 }
 
@@ -220,17 +213,22 @@ function loadBasicSourceLabel(): string | null {
 
 function loadInitialInvoice(): InvoiceData {
   const preferredColor = loadPreferredCreatorColor();
-  const preferredBasic = loadPreferredBasicPrice();
+  const shouldClearLegacyAutoBasic = consumeOneTimeBasicPriceCleanup();
   try {
     const raw = localStorage.getItem(ACTIVE_STORAGE_KEY);
-    if (!raw) return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
+    if (!raw) return createDefaultInvoice(new Date(), preferredColor);
     const parsed = JSON.parse(raw) as InvoiceData;
     if (!parsed || !Array.isArray(parsed.items) || parsed.items.length === 0) {
-      return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
+      return createDefaultInvoice(new Date(), preferredColor);
     }
-    return normalizeLoadedInvoice(parsed, true);
+    const normalized = normalizeLoadedInvoice(parsed, true);
+    if (shouldClearLegacyAutoBasic && normalized.basicPrice) {
+      const { basicPrice: _removed, ...rest } = normalized;
+      return rest;
+    }
+    return normalized;
   } catch {
-    return createDefaultInvoice(new Date(), preferredColor, preferredBasic);
+    return createDefaultInvoice(new Date(), preferredColor);
   }
 }
 
@@ -392,7 +390,6 @@ export default function App() {
   catalogRef.current = catalog;
   const basicRulesRef = useRef(basicRules);
   basicRulesRef.current = basicRules;
-  const lastSheetBasicPriceRef = useRef<string>('');
   const historyRef = useRef(history);
   historyRef.current = history;
   const syncedRemoteIdsRef = useRef<Set<string>>(loadSyncedRemoteIds());
@@ -426,9 +423,6 @@ export default function App() {
     }
     if (next.creatorColor !== invoice.creatorColor) {
       savePreferredCreatorColor(next.creatorColor);
-    }
-    if (next.basicPrice !== invoice.basicPrice) {
-      savePreferredBasicPrice(next.basicPrice);
     }
     if (isRecipientNameValid(next)) {
       setRecipientNameError(null);
@@ -761,9 +755,8 @@ export default function App() {
     setDpInput('');
     setRecipientNameError(null);
     const keptColor = invoice.creatorColor || loadPreferredCreatorColor();
-    const keptBasic = invoice.basicPrice ?? loadPreferredBasicPrice();
     savePreferredCreatorColor(keptColor);
-    setInvoice(createDefaultInvoice(new Date(), keptColor, keptBasic));
+    setInvoice(createDefaultInvoice(new Date(), keptColor));
     setFeedbackMessage('Membuat nota baru');
   };
 
@@ -864,26 +857,11 @@ export default function App() {
   }, []);
 
   const applyImportedBasicData = useCallback(
-    (rules: BasicBesiRule[], sheetBasicPrice?: string, hasCustomSheet = false) => {
+    (rules: BasicBesiRule[], _sheetBasicPrice?: string, _hasCustomSheet = false) => {
       if (rules.length > 0) {
         basicRulesRef.current = rules;
         setBasicRules(rules);
         setBasicSourceLabel('Sheet CUSTOM');
-      }
-      if (hasCustomSheet) {
-        const nextSheetBasic = sheetBasicPrice?.trim() ?? '';
-        const prevSheetBasic = lastSheetBasicPriceRef.current;
-        if (nextSheetBasic && nextSheetBasic !== prevSheetBasic) {
-          savePreferredBasicPrice(nextSheetBasic);
-          setInvoice((prev) => ({ ...prev, basicPrice: nextSheetBasic }));
-        } else if (!nextSheetBasic && prevSheetBasic !== '') {
-          savePreferredBasicPrice('');
-          setInvoice((prev) => {
-            const { basicPrice: _removed, ...rest } = prev;
-            return rest;
-          });
-        }
-        lastSheetBasicPriceRef.current = nextSheetBasic;
       }
     },
     [],
@@ -995,9 +973,6 @@ export default function App() {
         const basicRulesChanged =
           nextBasicRules.length > 0 &&
           basicRulesSignature(basicRulesRef.current) !== basicRulesSignature(nextBasicRules);
-        const nextSheetBasic = result.importResult.sheetBasicPrice?.trim() ?? '';
-        const sheetBasicChanged =
-          hasCustomSheet && nextSheetBasic !== lastSheetBasicPriceRef.current;
 
         const nowIso = new Date().toISOString();
         setSheetConfig((prev) => ({
@@ -1011,20 +986,12 @@ export default function App() {
         if (nextProducts.length > 0 && (catalogChanged || !silent)) {
           handleReplaceCatalog(nextProducts, silent && !catalogChanged);
         }
-        if (
-          (nextBasicRules.length > 0 && (basicRulesChanged || !silent)) ||
-          sheetBasicChanged
-        ) {
-          applyImportedBasicData(
-            nextBasicRules,
-            result.importResult.sheetBasicPrice,
-            hasCustomSheet,
-          );
+        if (nextBasicRules.length > 0 && (basicRulesChanged || !silent)) {
+          applyImportedBasicData(nextBasicRules, undefined, hasCustomSheet);
         }
 
-        if (silent && (catalogChanged || basicRulesChanged || sheetBasicChanged)) {
-          const customNote =
-            basicRulesChanged || sheetBasicChanged ? ' & sheet CUSTOM Harga Basic' : '';
+        if (silent && (catalogChanged || basicRulesChanged)) {
+          const customNote = basicRulesChanged ? ' & rumus CUSTOM Harga Basic' : '';
           setFeedbackMessage(
             `Database otomatis diperbarui dari Google Sheets (${nextProducts.length} item${customNote})`,
           );
@@ -1225,10 +1192,7 @@ export default function App() {
       }
       isAutoDateRef.current = true;
       savePreferredCreatorColor(finalized.nextInvoice.creatorColor);
-      const keptBasic = snapshotInvoice.basicPrice?.trim() || loadPreferredBasicPrice().trim();
-      setInvoice(
-        keptBasic ? { ...finalized.nextInvoice, basicPrice: keptBasic } : finalized.nextInvoice,
-      );
+      setInvoice(finalized.nextInvoice);
       setDpInput('');
 
       if (copyResult === 'copied') {

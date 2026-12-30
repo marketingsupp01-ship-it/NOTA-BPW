@@ -776,8 +776,9 @@ export function CatalogModal({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
                   <p>
                     Rumus: <strong className="text-slate-900">(Basic + Rumus Tambahan) × Berat</strong>{' '}
-                    (dibulatkan). Data diambil otomatis dari sheet{' '}
-                    <strong className="text-emerald-900">CUSTOM</strong> pada spreadsheet bila tersedia.
+                    (dibulatkan). Rumus &amp; berat diambil otomatis dari sheet{' '}
+                    <strong className="text-emerald-900">CUSTOM</strong>; kolom Harga Basic tetap
+                    kosong sampai Anda isi manual.
                   </p>
                   {basicSourceLabel && (
                     <span
